@@ -132,13 +132,13 @@ def db_available() -> bool:
 
 def _safe_add_column(conn, table: str, column: str, col_type: str):
     """Add a column if it doesn't already exist. Safe to call repeatedly."""
-    try:
-        conn.execute(
-            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {col_type}"
-        )
-        conn.commit()
-    except Exception:
-        pass
+    existing = {row[1] for row in conn._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in existing:
+        try:
+            conn._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+            conn._conn.commit()
+        except Exception:
+            pass
 
 
 def _log_upload(conn, upload_id, project_id, report_type, uploaded_by, filename, row_count, wave_label=None):
@@ -211,6 +211,26 @@ def clear_user_otp(user_id: int):
 def set_2fa_enabled(user_id: int, enabled: bool):
     conn = get_conn()
     conn.execute("UPDATE users SET totp_enabled=%s WHERE id=%s", (1 if enabled else 0, user_id))
+    conn.commit()
+    conn.close()
+
+
+def set_totp_secret(user_id: int, secret: str):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE users SET totp_secret=%s, totp_enabled=1 WHERE id=%s",
+        (secret, user_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def clear_totp_secret(user_id: int):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE users SET totp_secret=NULL, totp_enabled=0 WHERE id=%s",
+        (user_id,),
+    )
     conn.commit()
     conn.close()
 
@@ -942,6 +962,7 @@ def init_tables():
     # any of the columns above were part of the initial CREATE TABLE.
     _safe_add_column(conn, "users", "interviewer_code", "TEXT")
     _safe_add_column(conn, "users", "totp_enabled", "INTEGER DEFAULT 0")
+    _safe_add_column(conn, "users", "totp_secret", "TEXT")
     _safe_add_column(conn, "users", "otp_code", "TEXT")
     _safe_add_column(conn, "users", "otp_expires_at", "TEXT")
     _safe_add_column(conn, "projects", "column_config", "TEXT")

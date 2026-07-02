@@ -1,9 +1,9 @@
-import React from 'react'
+import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
-import { Loader2, AlertTriangle, AlertCircle, Info } from 'lucide-react'
+import { Loader2, AlertTriangle, AlertCircle, Info, Search } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
 import { getDashboardSummary, getDashboardActivity, type ProjectSummary, type ActivityEntry } from '../../api/dashboard'
 
@@ -35,6 +35,8 @@ interface Props {
 export function Overview({ onSelectProject }: Props) {
   const { authToken } = useAppStore()
   const token = authToken ?? ''
+  const [projectSearch, setProjectSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'completed' | 'paused'>('all')
 
   const { data: summary = [], isLoading } = useQuery({
     queryKey: ['dash-summary'],
@@ -114,8 +116,8 @@ export function Overview({ onSelectProject }: Props) {
               <XAxis dataKey="name" tick={{ fill: C.muted, fontSize: 10 }} />
               <YAxis tick={{ fill: C.muted, fontSize: 10 }} />
               <Tooltip {...TooltipStyle} />
-              <Legend wrapperStyle={{ color: C.muted, fontSize: 11 }} />
-              <Bar dataKey="Target" fill={C.surface2} stroke={C.line} radius={[2, 2, 0, 0]} />
+              <Legend wrapperStyle={{ color: C.tx, fontSize: 12, fontWeight: 600 }} />
+              <Bar dataKey="Target" fill="#64748B" radius={[2, 2, 0, 0]} />
               <Bar dataKey="Approved" fill={C.accent} radius={[2, 2, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
@@ -158,14 +160,55 @@ export function Overview({ onSelectProject }: Props) {
 
       {/* Project cards grid */}
       <div>
-        <p className="label mb-3">All Projects ({summary.length})</p>
+        {/* Search + filter bar */}
+        <div className="flex flex-wrap gap-2 items-center mb-3">
+          <p className="label mr-2">All Projects ({summary.length})</p>
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+            <input
+              type="text"
+              placeholder="Search by name, client, job…"
+              value={projectSearch}
+              onChange={e => setProjectSearch(e.target.value)}
+              className="w-full pl-7 pr-3 py-1.5 text-xs bg-surface2 border border-line rounded-lg text-tx placeholder:text-muted focus:outline-none focus:border-accent"
+            />
+          </div>
+          <div className="flex gap-1">
+            {(['all', 'active', 'paused', 'completed'] as const).map(s => (
+              <button
+                key={s}
+                onClick={() => setStatusFilter(s)}
+                className={`px-2.5 py-1 rounded-full text-[10px] font-medium border transition-colors ${
+                  statusFilter === s
+                    ? 'bg-accent text-white border-accent'
+                    : 'text-muted border-muted/30 hover:text-tx'
+                }`}
+              >
+                {s === 'all' ? 'All' : s.charAt(0).toUpperCase() + s.slice(1)}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {summary.length === 0 ? (
           <div className="card p-8 text-center text-muted text-sm">
             No projects yet. An admin can create projects in the Admin tab.
           </div>
-        ) : (
+        ) : (() => {
+          const term = projectSearch.toLowerCase()
+          const filtered = summary.filter((p: ProjectSummary) => {
+            const matchesSearch = !term ||
+              p.name.toLowerCase().includes(term) ||
+              (p.client ?? '').toLowerCase().includes(term) ||
+              (p.job_number ?? '').toLowerCase().includes(term)
+            const matchesStatus = statusFilter === 'all' || p.status === statusFilter
+            return matchesSearch && matchesStatus
+          })
+          return filtered.length === 0 ? (
+            <div className="card p-6 text-center text-muted text-sm">No projects match the current filter.</div>
+          ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {summary.map((p: ProjectSummary) => {
+            {filtered.map((p: ProjectSummary) => {
               const flagPct = p.total_submitted > 0 ? p.flagged / p.total_submitted * 100 : 0
               const isCritical = p.status === 'active' && flagPct >= (p.flag_critical_pct ?? 10)
               const isAmber = !isCritical && p.status === 'active' && (
@@ -243,7 +286,8 @@ export function Overview({ onSelectProject }: Props) {
               )
             })}
           </div>
-        )}
+          )
+        })()}
       </div>
 
       {/* Activity feed */}

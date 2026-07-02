@@ -578,6 +578,17 @@ export function InterviewerDirectory() {
     .filter(presetFilter)
     .sort(sortFn)
 
+  // When a project filter is active, use that project's row stats instead of cross-project singleMetrics
+  const projectScopedRow = filterInterviewer
+    ? tableRows.find(r => r.code === filterInterviewer) ?? rows.find(r => r.code === filterInterviewer)
+    : undefined
+  const scopedByProject = filterProject && singleMetrics
+    ? (singleMetrics as any).by_project?.filter((bp: { project_id: number }) => bp.project_id === filterProject)
+    : (singleMetrics as any)?.by_project
+  const selectedProjectName = filterProject
+    ? projects.find(p => p.id === filterProject)?.name
+    : undefined
+
   const toggleSort = (col: string) => {
     if (sortCol === col) setSortDir(d => d === 'desc' ? 'asc' : 'desc')
     else { setSortCol(col); setSortDir('desc') }
@@ -776,10 +787,16 @@ export function InterviewerDirectory() {
                             <span className="text-sm text-tx font-medium">{(singleMetrics as any).info.name}</span>
                           )}
                           <RiskBadge
-                            rate={(singleMetrics as any).quality?.total_interviews > 0
-                              ? Math.round(((((singleMetrics as any).quality?.duration_flags ?? 0) + ((singleMetrics as any).quality?.sl_flags ?? 0)) / (singleMetrics as any).quality.total_interviews) * 100)
-                              : 0}
-                            interviews={(singleMetrics as any).quality?.total_interviews ?? 0}
+                            rate={projectScopedRow
+                              ? (projectScopedRow.total_interviews > 0
+                                  ? projectScopedRow.flag_rate
+                                  : 0)
+                              : ((singleMetrics as any).quality?.total_interviews > 0
+                                  ? Math.round(((((singleMetrics as any).quality?.duration_flags ?? 0) + ((singleMetrics as any).quality?.sl_flags ?? 0)) / (singleMetrics as any).quality.total_interviews) * 100)
+                                  : 0)}
+                            interviews={projectScopedRow
+                              ? (projectScopedRow.total_interviews ?? 0)
+                              : ((singleMetrics as any).quality?.total_interviews ?? 0)}
                           />
                         </div>
                         <div className="flex gap-4 mt-1 text-xs text-muted">
@@ -803,8 +820,24 @@ export function InterviewerDirectory() {
                     </div>
                   </div>
 
+                  {selectedProjectName && (
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium"
+                      style={{ backgroundColor: `${C.accent}15`, color: C.accent, border: `1px solid ${C.accent}40` }}>
+                      Showing metrics scoped to project: <strong>{selectedProjectName}</strong>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {[
+                    {(projectScopedRow ? [
+                      { label: 'Total Interviews', value: projectScopedRow.total_interviews ?? 0, color: C.tx },
+                      { label: 'Duration Flags', value: projectScopedRow.duration_flags ?? 0, color: C.red },
+                      { label: 'SL Flags', value: projectScopedRow.sl_flags ?? 0, color: C.orange },
+                      { label: 'Approved', value: projectScopedRow.approved ?? 0, color: C.green },
+                      { label: 'BC Sessions', value: projectScopedRow.bc_count ?? 0, color: C.tx },
+                      { label: 'BC Errors', value: projectScopedRow.bc_errors ?? 0, color: C.red },
+                      { label: 'Listen-ins', value: projectScopedRow.li_count ?? 0, color: C.tx },
+                      { label: 'LI Pass', value: projectScopedRow.li_pass ?? 0, color: C.green },
+                    ] : [
                       { label: 'Total Interviews', value: (singleMetrics as any).quality?.total_interviews ?? 0, color: C.tx },
                       { label: 'Duration Flags', value: (singleMetrics as any).quality?.duration_flags ?? 0, color: C.red },
                       { label: 'SL Flags', value: (singleMetrics as any).quality?.sl_flags ?? 0, color: C.orange },
@@ -813,7 +846,7 @@ export function InterviewerDirectory() {
                       { label: 'BC Errors', value: (singleMetrics as any).backcheck?.total_errors ?? 0, color: C.red },
                       { label: 'Listen-ins', value: (singleMetrics as any).listen_in?.li_count ?? 0, color: C.tx },
                       { label: 'LI Pass', value: (singleMetrics as any).listen_in?.li_pass ?? 0, color: C.green },
-                    ].map(k => (
+                    ]).map(k => (
                       <div key={k.label} className="card p-3">
                         <p className="label mb-0.5">{k.label}</p>
                         <p className="text-xl font-bold font-display" style={{ color: k.color }}>{k.value}</p>
@@ -821,11 +854,13 @@ export function InterviewerDirectory() {
                     ))}
                   </div>
 
-                  {(singleMetrics as any).by_project?.length > 0 && (
+                  {scopedByProject?.length > 0 && (
                     <div className="card p-4">
-                      <p className="label mb-3">Performance by Project</p>
+                      <p className="label mb-3">
+                        {filterProject ? `Performance on ${selectedProjectName}` : 'Performance by Project'}
+                      </p>
                       <ResponsiveContainer width="100%" height={220}>
-                        <BarChart data={(singleMetrics as any).by_project} margin={{ left: -20 }}>
+                        <BarChart data={scopedByProject} margin={{ left: -20 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke={C.line} />
                           <XAxis dataKey="project_name" tick={{ fill: C.muted, fontSize: 10 }} />
                           <YAxis tick={{ fill: C.muted, fontSize: 10 }} />

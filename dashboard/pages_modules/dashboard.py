@@ -286,15 +286,20 @@ def show():
     fig_df = pd.DataFrame(fig_data)
     fig = px.bar(
         fig_df, x="Project", y="Count", color="Series", barmode="group",
-        color_discrete_map={"Target": SL_SURFACE2, "Approved": SL_ACCENT},
+        color_discrete_map={"Target": SL_INFO, "Approved": SL_ACCENT},
         height=320,
     )
     fig.update_layout(
         paper_bgcolor=SL_SURFACE, plot_bgcolor=SL_SURFACE,
-        font=dict(family="DM Mono, monospace", color=SL_MUTED),
-        margin=dict(l=20, r=20, t=10, b=80),
-        legend=dict(orientation="h", y=1.05, font=dict(color=SL_MUTED),
-                    bgcolor="rgba(0,0,0,0)"),
+        font=dict(family="DM Mono, monospace", color=SL_TX),
+        margin=dict(l=20, r=20, t=40, b=80),
+        legend=dict(
+            orientation="h", y=1.12,
+            font=dict(color=SL_TX, size=13),
+            bgcolor=SL_SURFACE2,
+            bordercolor=SL_LINE,
+            borderwidth=1,
+        ),
         xaxis=dict(gridcolor=SL_LINE, tickfont=dict(color=SL_MUTED)),
         yaxis=dict(gridcolor=SL_LINE, tickfont=dict(color=SL_MUTED)),
     )

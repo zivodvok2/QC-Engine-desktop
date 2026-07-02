@@ -22,6 +22,7 @@ export function LoginModal() {
   // 2FA OTP step
   const [otpUserId, setOtpUserId] = useState<number | null>(null)
   const [demoOtp, setDemoOtp] = useState('')
+  const [isTotp, setIsTotp] = useState(false)
   const [otpCode, setOtpCode] = useState('')
 
   const [loading, setLoading] = useState(false)
@@ -36,7 +37,8 @@ export function LoginModal() {
       const res = await login(email.trim().toLowerCase(), password)
       if ('otp_required' in res) {
         setOtpUserId(res.user_id)
-        setDemoOtp(res.demo_otp)
+        setIsTotp(!!res.is_totp)
+        setDemoOtp(res.demo_otp ?? '')
       } else {
         loginUser(res.user, res.token)
       }
@@ -109,13 +111,21 @@ export function LoginModal() {
 
         {otpUserId !== null && (
           <form onSubmit={handleVerifyOtp} className="p-5 space-y-4">
-            <p className="text-xs text-muted">
-              Enter the 6-digit code to finish signing in. This is a demo deployment with no email
-              server yet, so the code is shown below instead of being emailed.
-            </p>
-            <p className="text-xs text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">
-              Demo code: <span className="font-mono font-bold">{demoOtp}</span>
-            </p>
+            {isTotp ? (
+              <p className="text-xs text-muted">
+                Open <span className="font-semibold text-tx">Google Authenticator</span> (or any TOTP app) and enter the 6-digit code for Servalab.
+              </p>
+            ) : (
+              <>
+                <p className="text-xs text-muted">
+                  Enter the 6-digit code to finish signing in. This is a demo deployment with no email
+                  server yet, so the code is shown below instead of being emailed.
+                </p>
+                <p className="text-xs text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">
+                  Demo code: <span className="font-mono font-bold">{demoOtp}</span>
+                </p>
+              </>
+            )}
             <div>
               <label className="label mb-1 block">Verification code</label>
               <input
@@ -145,7 +155,7 @@ export function LoginModal() {
             </button>
             <button
               type="button"
-              onClick={() => { setOtpUserId(null); setOtpCode(''); setDemoOtp(''); setError('') }}
+              onClick={() => { setOtpUserId(null); setOtpCode(''); setDemoOtp(''); setIsTotp(false); setError('') }}
               className="text-[11px] text-muted text-center w-full underline underline-offset-2"
             >
               Back to sign in

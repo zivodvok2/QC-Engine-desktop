@@ -1,3 +1,5 @@
+import base64
+import io
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -5,6 +7,8 @@ from typing import Optional, Union
 
 import bcrypt
 import jwt
+import pyotp
+import qrcode
 from fastapi import APIRouter, Depends, HTTPException, Header
 from pydantic import BaseModel
 
@@ -37,7 +41,18 @@ class LoginResponse(BaseModel):
 class OtpChallenge(BaseModel):
     otp_required: bool = True
     user_id: int
-    demo_otp: str
+    demo_otp: str = ""
+    is_totp: bool = False
+
+
+class TotpSetupResponse(BaseModel):
+    secret: str
+    provisioning_uri: str
+    qr_base64: str
+
+
+class ConfirmTotpRequest(BaseModel):
+    code: str
 
 
 class VerifyOtpRequest(BaseModel):
@@ -106,12 +121,15 @@ def login(req: LoginRequest):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     if user.get("totp_enabled"):
+        if user.get("totp_secret"):
+            # Google Authenticator TOTP — no code to generate, user reads it from their app
+            return OtpChallenge(user_id=user["id"], is_totp=True)
+        # Legacy demo email-style OTP
         code = f"{secrets.randbelow(1_000_000):06d}"
         otp_hash = bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode()
         expires_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=OTP_EXPIRE_MINUTES)).isoformat()
         shared_db.set_user_otp(user["id"], otp_hash, expires_at)
-        # demo_otp is returned directly because this is a demo deployment with no email server —
-        # a real deployment would email the code instead of including it in the response.
+        # demo_otp is returned directly because this is a demo deployment with no email server
         return OtpChallenge(user_id=user["id"], demo_otp=code)
 
     token = _make_token(user["id"])
@@ -123,7 +141,19 @@ def verify_otp(req: VerifyOtpRequest):
     if not shared_db.db_available():
         raise HTTPException(status_code=503, detail="Auth database not available")
     user = shared_db.get_user_by_id(req.user_id)
-    if not user or not user.get("otp_code"):
+    if not user:
+        raise HTTPException(status_code=401, detail="No pending verification for this user")
+
+    # Google Authenticator TOTP path
+    if user.get("totp_secret"):
+        totp = pyotp.TOTP(user["totp_secret"])
+        if not totp.verify(req.code.strip(), valid_window=1):
+            raise HTTPException(status_code=401, detail="Invalid authenticator code")
+        token = _make_token(user["id"])
+        return LoginResponse(token=token, user=_user_out(user))
+
+    # Legacy demo OTP path
+    if not user.get("otp_code"):
         raise HTTPException(status_code=401, detail="No pending verification for this user")
     expires_at = user.get("otp_expires_at")
     if not expires_at or datetime.now(tz=timezone.utc) > datetime.fromisoformat(expires_at):
@@ -146,6 +176,52 @@ def enable_2fa(user: dict = Depends(get_current_user)):
 @router.post("/auth/disable-2fa", response_model=UserOut)
 def disable_2fa(user: dict = Depends(get_current_user)):
     shared_db.set_2fa_enabled(user["id"], False)
+    user["totp_enabled"] = 0
+    return _user_out(user)
+
+
+@router.post("/auth/setup-totp", response_model=TotpSetupResponse)
+def setup_totp(user: dict = Depends(get_current_user)):
+    """Generate a new TOTP secret and return the QR code for Google Authenticator setup."""
+    secret = pyotp.random_base32()
+    totp = pyotp.TOTP(secret)
+    label = user["email"]
+    uri = totp.provisioning_uri(name=label, issuer_name="Servalab")
+
+    # Generate QR code as base64 PNG
+    img = qrcode.make(uri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    qr_b64 = base64.b64encode(buf.getvalue()).decode()
+
+    # Store secret temporarily — confirm-totp will activate it
+    # We store it now so confirm can read it back; it's only "live" once confirmed
+    shared_db.set_totp_secret(user["id"], secret)
+    # But don't mark as enabled until confirmed — reset totp_enabled to 0 while pending
+    shared_db.set_2fa_enabled(user["id"], False)
+
+    return TotpSetupResponse(secret=secret, provisioning_uri=uri, qr_base64=qr_b64)
+
+
+@router.post("/auth/confirm-totp", response_model=UserOut)
+def confirm_totp(req: ConfirmTotpRequest, user: dict = Depends(get_current_user)):
+    """Verify first TOTP code after scanning QR — activates Google Authenticator 2FA."""
+    fresh = shared_db.get_user_by_id(user["id"])
+    if not fresh or not fresh.get("totp_secret"):
+        raise HTTPException(status_code=400, detail="No pending TOTP setup — call setup-totp first")
+    totp = pyotp.TOTP(fresh["totp_secret"])
+    if not totp.verify(req.code.strip(), valid_window=1):
+        raise HTTPException(status_code=401, detail="Invalid code — check your authenticator app and try again")
+    # Code verified — activate 2FA
+    shared_db.set_2fa_enabled(user["id"], True)
+    fresh["totp_enabled"] = 1
+    return _user_out(fresh)
+
+
+@router.post("/auth/disable-totp", response_model=UserOut)
+def disable_totp(user: dict = Depends(get_current_user)):
+    """Remove the TOTP secret and disable Google Authenticator 2FA."""
+    shared_db.clear_totp_secret(user["id"])
     user["totp_enabled"] = 0
     return _user_out(user)
 
