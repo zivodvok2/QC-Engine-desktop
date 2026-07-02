@@ -266,6 +266,11 @@ def init_db():
     _safe_add_column(conn, "projects", "loi_pct_threshold", "REAL DEFAULT 0.50")
     _safe_add_column(conn, "projects", "flag_warning_pct", "REAL DEFAULT 5.0")
     _safe_add_column(conn, "projects", "flag_critical_pct", "REAL DEFAULT 10.0")
+    # 2FA columns
+    _safe_add_column(conn, "users", "totp_enabled", "BOOLEAN DEFAULT FALSE")
+    _safe_add_column(conn, "users", "totp_secret", "TEXT")
+    _safe_add_column(conn, "users", "otp_code", "TEXT")
+    _safe_add_column(conn, "users", "otp_expires", "TEXT")
 
     # Seed a default admin if no users exist
     row = conn.execute("SELECT COUNT(*) as cnt FROM users").fetchone()
@@ -338,6 +343,44 @@ def toggle_user_active(user_id, is_active):
 def update_user_password(user_id, new_hash):
     conn = get_conn()
     conn.execute("UPDATE users SET password_hash=%s WHERE id=%s", (new_hash, user_id))
+    conn.commit()
+    conn.close()
+
+
+def set_user_otp(user_id, otp_hash: str, expires: str):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE users SET otp_code=%s, otp_expires=%s WHERE id=%s",
+        (otp_hash, expires, user_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def clear_user_otp(user_id):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE users SET otp_code=NULL, otp_expires=NULL WHERE id=%s", (user_id,)
+    )
+    conn.commit()
+    conn.close()
+
+
+def set_totp_secret(user_id, secret: str):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE users SET totp_secret=%s, totp_enabled=TRUE WHERE id=%s",
+        (secret, user_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def disable_totp(user_id):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE users SET totp_secret=NULL, totp_enabled=FALSE WHERE id=%s", (user_id,)
+    )
     conn.commit()
     conn.close()
 
@@ -1005,6 +1048,65 @@ def get_all_supervisors() -> list[dict]:
     rows = conn.execute("SELECT * FROM supervisors ORDER BY name").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def get_interviewer_codes_for_project(project_id: int) -> set:
+    """Return the set of interviewer_id strings that appear in a given project's QC records."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT DISTINCT interviewer_id FROM quality_report_records WHERE project_id=%s AND interviewer_id IS NOT NULL",
+        (project_id,),
+    ).fetchall()
+    conn.close()
+    return {r["interviewer_id"] for r in rows}
+
+
+def get_at_risk_interviewers_by_project(
+    project_id: int,
+    min_interviews: int = 1,
+    flag_pct_threshold: float = 0.0,
+) -> dict:
+    """Return interviewer risk stats scoped to a single project."""
+    conn = get_conn()
+    rows = conn.execute(
+        """SELECT
+               interviewer_id,
+               COUNT(*) as total_interviews,
+               SUM(CASE WHEN LOWER(duration_flag) = 'flag' THEN 1 ELSE 0 END) as duration_flags,
+               SUM(CASE WHEN straight_lining IS NOT NULL
+                        AND TRIM(straight_lining) != ''
+                        AND LOWER(TRIM(straight_lining)) NOT IN ('0','no','false','none')
+                   THEN 1 ELSE 0 END) as sl_flags
+           FROM quality_report_records
+           WHERE project_id=%s AND interviewer_id IS NOT NULL AND TRIM(interviewer_id) != ''
+           GROUP BY interviewer_id
+           HAVING COUNT(*) >= %s""",
+        (project_id, min_interviews),
+    ).fetchall()
+    conn.close()
+    result = {}
+    for r in rows:
+        d = dict(r)
+        total = d["total_interviews"] or 1
+        total_flags = (d["duration_flags"] or 0) + (d["sl_flags"] or 0)
+        d["total_flags"] = total_flags
+        d["flag_rate_pct"] = round(total_flags / total * 100, 1)
+        d["project_count"] = 1
+        result[d["interviewer_id"]] = d
+    return result
+
+
+def get_all_regions() -> list[str]:
+    """Return distinct region values from interviewers and QC records."""
+    conn = get_conn()
+    rows = conn.execute(
+        """SELECT DISTINCT region FROM interviewers WHERE region IS NOT NULL AND region != ''
+           UNION
+           SELECT DISTINCT region FROM quality_report_records WHERE region IS NOT NULL AND region != ''
+           ORDER BY region"""
+    ).fetchall()
+    conn.close()
+    return [r["region"] for r in rows]
 
 
 def get_project_activity(project_id=None, limit=20) -> list[dict]:

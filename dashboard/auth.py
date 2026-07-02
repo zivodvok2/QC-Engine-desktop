@@ -1,3 +1,4 @@
+import io
 import os
 import random
 import smtplib
@@ -6,6 +7,8 @@ from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 
 import bcrypt
+import pyotp
+import qrcode
 import streamlit as st
 import database as db
 from config import ROLES, SL_ACCENT, SL_MUTED, SL_TX, SL_LINE, SL_SURFACE, SL_BG, SL_CRITICAL
@@ -60,8 +63,7 @@ def _complete_login(user: dict):
     st.session_state["page"]         = "dashboard"
     st.session_state["project_id"]   = None
     st.session_state["project_tab"]  = "quality_report"
-    # Clear any pending OTP state
-    for k in ["otp_pending_user_id", "otp_sent_to", "otp_expires"]:
+    for k in ["otp_pending_user_id", "otp_sent_to", "otp_expires", "otp_method"]:
         st.session_state.pop(k, None)
 
 
@@ -71,22 +73,31 @@ def login(email: str, password: str):
         return False, "Invalid email or password."
     if not verify_password(password, user["password_hash"]):
         return False, "Invalid email or password."
-    # If 2FA is enabled, initiate OTP flow
+
     if user.get("totp_enabled"):
-        otp = _generate_otp()
-        expires = (datetime.utcnow() + timedelta(minutes=10)).isoformat()
-        otp_hash = bcrypt.hashpw(otp.encode(), bcrypt.gensalt()).decode()
-        db.set_user_otp(user["id"], otp_hash, expires)
-        sent = _send_otp_email(user["email"], otp)
-        st.session_state["otp_pending_user_id"] = user["id"]
-        st.session_state["otp_sent_to"] = user["email"]
-        st.session_state["otp_expires"] = expires
-        if sent:
-            return "otp_sent", f"A 6-digit code has been sent to {user['email']}."
+        totp_secret = user.get("totp_secret")
+        if totp_secret:
+            # Google Authenticator TOTP — ask for the 6-digit code from the app
+            st.session_state["otp_pending_user_id"] = user["id"]
+            st.session_state["otp_method"] = "totp"
+            return "otp_sent", "Enter the 6-digit code from your authenticator app."
         else:
-            # Email not configured — show code in warning (dev mode only)
-            st.session_state["dev_otp"] = otp
-            return "otp_sent", f"(Dev mode) Your OTP is: {otp}"
+            # Fallback: email OTP
+            otp = _generate_otp()
+            expires = (datetime.utcnow() + timedelta(minutes=10)).isoformat()
+            otp_hash = bcrypt.hashpw(otp.encode(), bcrypt.gensalt()).decode()
+            db.set_user_otp(user["id"], otp_hash, expires)
+            sent = _send_otp_email(user["email"], otp)
+            st.session_state["otp_pending_user_id"] = user["id"]
+            st.session_state["otp_sent_to"] = user["email"]
+            st.session_state["otp_expires"] = expires
+            st.session_state["otp_method"] = "email"
+            if sent:
+                return "otp_sent", f"A 6-digit code has been sent to {user['email']}."
+            else:
+                st.session_state["dev_otp"] = otp
+                return "otp_sent", f"(Dev mode) Your OTP is: {otp}"
+
     _complete_login(user)
     return True, None
 
@@ -95,20 +106,53 @@ def verify_otp(otp_input: str):
     user_id = st.session_state.get("otp_pending_user_id")
     if not user_id:
         return False, "Session expired. Please sign in again."
-    expires_str = st.session_state.get("otp_expires", "")
-    try:
-        if datetime.utcnow() > datetime.fromisoformat(expires_str):
-            return False, "Code expired. Please sign in again."
-    except Exception:
-        return False, "Session error. Please sign in again."
+
     user = db.get_user_by_id(user_id)
-    if not user or not user.get("otp_code"):
+    if not user:
         return False, "Invalid session."
-    if not bcrypt.checkpw(otp_input.encode(), user["otp_code"].encode()):
-        return False, "Incorrect code. Please try again."
-    db.clear_user_otp(user_id)
-    _complete_login(user)
-    return True, None
+
+    method = st.session_state.get("otp_method", "email")
+
+    if method == "totp":
+        secret = user.get("totp_secret")
+        if not secret:
+            return False, "Authenticator not configured. Contact an admin."
+        totp = pyotp.TOTP(secret)
+        if not totp.verify(otp_input.strip(), valid_window=1):
+            return False, "Incorrect code. Please try again."
+        _complete_login(user)
+        return True, None
+    else:
+        expires_str = st.session_state.get("otp_expires", "")
+        try:
+            if datetime.utcnow() > datetime.fromisoformat(expires_str):
+                return False, "Code expired. Please sign in again."
+        except Exception:
+            return False, "Session error. Please sign in again."
+        if not user.get("otp_code"):
+            return False, "Invalid session."
+        if not bcrypt.checkpw(otp_input.encode(), user["otp_code"].encode()):
+            return False, "Incorrect code. Please try again."
+        db.clear_user_otp(user_id)
+        _complete_login(user)
+        return True, None
+
+
+def generate_totp_secret(email: str) -> tuple[str, str]:
+    """Generate a new TOTP secret and return (secret, provisioning_uri)."""
+    secret = pyotp.random_base32()
+    uri = pyotp.totp.TOTP(secret).provisioning_uri(
+        name=email, issuer_name="Servallab QC"
+    )
+    return secret, uri
+
+
+def totp_qr_bytes(uri: str) -> bytes:
+    """Render a provisioning URI as a PNG QR code and return the raw bytes."""
+    img = qrcode.make(uri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def logout():
@@ -167,14 +211,19 @@ def show_login_page():
         tab_login, tab_register = st.tabs(["Sign In", "Register"])
 
         with tab_login:
-            # ── OTP verification step ──
+            # ── OTP / TOTP verification step ──
             if st.session_state.get("otp_pending_user_id"):
-                sent_to = st.session_state.get("otp_sent_to", "your email")
+                method = st.session_state.get("otp_method", "email")
+                if method == "totp":
+                    hint_text = "🔐 Open your authenticator app and enter the 6-digit code."
+                else:
+                    sent_to = st.session_state.get("otp_sent_to", "your email")
+                    hint_text = f"📧 Verification code sent to <strong>{sent_to}</strong>. Enter it below."
                 st.markdown(
                     f'<div style="background:rgba(0,181,163,0.08);border:1px solid rgba(0,181,163,0.3);'
                     f'border-radius:6px;padding:0.6rem 0.8rem;font-size:0.82rem;color:{SL_ACCENT};'
                     f'font-family:DM Mono,monospace;margin-bottom:0.75rem;">'
-                    f'📧 Verification code sent to <strong>{sent_to}</strong>. Enter it below.</div>',
+                    f'{hint_text}</div>',
                     unsafe_allow_html=True,
                 )
                 with st.form("otp_form"):
@@ -192,7 +241,7 @@ def show_login_page():
                             unsafe_allow_html=True,
                         )
                 if st.button("← Back to sign in", use_container_width=False):
-                    for k in ["otp_pending_user_id", "otp_sent_to", "otp_expires", "dev_otp"]:
+                    for k in ["otp_pending_user_id", "otp_sent_to", "otp_expires", "dev_otp", "otp_method"]:
                         st.session_state.pop(k, None)
                     st.rerun()
             else:

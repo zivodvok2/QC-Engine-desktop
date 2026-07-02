@@ -8,3 +8,5 @@ xlsxwriter>=3.1.9
 pyreadstat>=1.2.6
 APScheduler>=3.10.4
 psycopg2-binary>=2.9.0
+pyotp>=2.9.0
+qrcode[pil]>=7.4.2

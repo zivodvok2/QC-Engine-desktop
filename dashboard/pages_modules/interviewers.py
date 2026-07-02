@@ -29,24 +29,77 @@ def show():
     try:
         interviewers = db.get_all_interviewers()
         supervisors = db.get_all_supervisors()
-        at_risk = db.get_at_risk_interviewers_cross_project(min_interviews=1, flag_pct_threshold=0)
+        projects = db.get_all_projects()
+        all_regions = db.get_all_regions()
     except Exception as e:
         st.error(f"Could not load data: {e}")
         return
 
-    at_risk_map = {r["interviewer_id"]: r for r in at_risk}
-
     total = len(interviewers)
     active = sum(1 for i in interviewers if i.get("is_active", 1))
+
+    # ── Filters ───────────────────────────────────────────────────────────────
+    st.markdown(section_header("Filters"), unsafe_allow_html=True)
+
+    fc1, fc2, fc3, fc4, fc5 = st.columns([2, 2, 2, 2, 2])
+    with fc1:
+        proj_options = ["All projects"] + [p["name"] for p in projects]
+        selected_proj_name = st.selectbox(
+            "Project", proj_options, key="itv_proj_filter", label_visibility="collapsed",
+        )
+    with fc2:
+        region_options = ["All regions"] + all_regions
+        selected_region = st.selectbox(
+            "Region", region_options, key="itv_region_filter", label_visibility="collapsed",
+        )
+    with fc3:
+        sup_options = ["All supervisors"] + [s["name"] for s in supervisors]
+        selected_sup = st.selectbox(
+            "Supervisor", sup_options, key="itv_sup_filter", label_visibility="collapsed",
+        )
+    with fc4:
+        risk_options = ["All risk levels", "HIGH", "MED", "LOW", "No data"]
+        selected_risk = st.selectbox(
+            "Risk level", risk_options, key="itv_risk_filter", label_visibility="collapsed",
+        )
+    with fc5:
+        search = st.text_input(
+            "Search", placeholder="Search interviewer code…", key="itv_search",
+            label_visibility="collapsed",
+        )
+
+    # ── Determine scope: project-specific or cross-project ────────────────────
+    selected_proj = None
+    project_interviewer_codes: set | None = None
+
+    if selected_proj_name != "All projects":
+        selected_proj = next((p for p in projects if p["name"] == selected_proj_name), None)
+        if selected_proj:
+            project_interviewer_codes = db.get_interviewer_codes_for_project(selected_proj["id"])
+
+    # Load risk data scoped to selected project (or cross-project if none selected)
+    if selected_proj:
+        at_risk_map = db.get_at_risk_interviewers_by_project(selected_proj["id"], min_interviews=1)
+    else:
+        raw_at_risk = db.get_at_risk_interviewers_cross_project(min_interviews=1, flag_pct_threshold=0)
+        at_risk_map = {r["interviewer_id"]: r for r in raw_at_risk}
+
+    # ── KPI row (reflects project scope) ─────────────────────────────────────
+    if selected_proj:
+        scope_interviewers = [i for i in interviewers
+                              if i["interviewer_code"] in (project_interviewer_codes or set())]
+    else:
+        scope_interviewers = interviewers
+
+    scope_active = sum(1 for i in scope_interviewers if i.get("is_active", 1))
     high_risk = sum(
-        1 for i in interviewers
+        1 for i in scope_interviewers
         if at_risk_map.get(i["interviewer_code"], {}).get("flag_rate_pct", 0) >= 30
     )
 
-    # ── KPI row ──────────────────────────────────────────────────────────────
     c1, c2, c3, c4 = st.columns(4)
     c1.markdown(kpi_card("Total Interviewers", total, color=SL_TX), unsafe_allow_html=True)
-    c2.markdown(kpi_card("Active", active, color=SL_ACCENT), unsafe_allow_html=True)
+    c2.markdown(kpi_card("In Scope", len(scope_interviewers), color=SL_ACCENT), unsafe_allow_html=True)
     c3.markdown(kpi_card("Supervisors", len(supervisors), color=SL_TX), unsafe_allow_html=True)
     c4.markdown(kpi_card("High Risk", high_risk, color=SL_CRITICAL), unsafe_allow_html=True)
 
@@ -61,7 +114,7 @@ def show():
         return
 
     # ── Supervisor summary cards ──────────────────────────────────────────────
-    if supervisors:
+    if supervisors and selected_proj_name == "All projects":
         st.markdown(section_header("Supervisors"), unsafe_allow_html=True)
         cols = st.columns(min(len(supervisors), 5))
         for idx, sup in enumerate(supervisors):
@@ -80,38 +133,47 @@ def show():
             )
         st.markdown("<br>", unsafe_allow_html=True)
 
-    # ── Filters ───────────────────────────────────────────────────────────────
+    # ── Filter logic (all ANDed) ──────────────────────────────────────────────
     st.markdown(section_header("Interviewers"), unsafe_allow_html=True)
 
-    fcol1, fcol2, fcol3 = st.columns([2, 2, 2])
-    with fcol1:
-        sup_options = ["All supervisors"] + [s["name"] for s in supervisors]
-        selected_sup = st.selectbox("Supervisor", sup_options, key="itv_sup_filter", label_visibility="collapsed")
-    with fcol2:
-        risk_options = ["All risk levels", "HIGH", "MED", "LOW", "No data"]
-        selected_risk = st.selectbox("Risk level", risk_options, key="itv_risk_filter", label_visibility="collapsed")
-    with fcol3:
-        search = st.text_input("Search", placeholder="Search interviewer code…", key="itv_search", label_visibility="collapsed")
-
-    # ── Filter logic ──────────────────────────────────────────────────────────
     filtered = interviewers
+
+    # AND: project filter — keep only interviewers who appear in selected project
+    if project_interviewer_codes is not None:
+        filtered = [i for i in filtered if i["interviewer_code"] in project_interviewer_codes]
+
+    # AND: region filter
+    if selected_region != "All regions":
+        def _in_region(itv):
+            # Check interviewer's registered region first, then QC records region
+            return (itv.get("region") or "").strip().lower() == selected_region.strip().lower()
+        filtered = [i for i in filtered if _in_region(i)]
+
+    # AND: supervisor filter
     if selected_sup != "All supervisors":
         sup_id = next((s["id"] for s in supervisors if s["name"] == selected_sup), None)
         if sup_id:
             filtered = [i for i in filtered if i.get("supervisor_id") == sup_id]
+
+    # AND: search
     if search:
         q = search.lower()
         filtered = [i for i in filtered if q in (i["interviewer_code"] or "").lower()
                     or q in (i.get("name") or "").lower()]
+
+    # AND: risk level
     if selected_risk != "All risk levels":
         def _matches_risk(itv):
             r = at_risk_map.get(itv["interviewer_code"], {})
             has_data = r.get("total_interviews", 0) > 0
             label, _ = _risk_badge(r.get("flag_rate_pct", 0), has_data)
+            if selected_risk == "No data":
+                return not has_data
             return label == selected_risk
         filtered = [i for i in filtered if _matches_risk(i)]
 
     # ── Interviewer table ─────────────────────────────────────────────────────
+    proj_label = f" [{selected_proj_name}]" if selected_proj_name != "All projects" else ""
     headers = [
         "Code", "Name", "Supervisor", "Region",
         "Interviews", "Duration Flags", "SL Flags", "Flag Rate", "Risk", "Status",
@@ -159,6 +221,10 @@ def show():
             f'</table>',
             unsafe_allow_html=True,
         )
-        st.caption(f"Showing {len(filtered)} of {len(interviewers)} interviewers. Flag rates are from quality report records uploaded to this dashboard.")
+        scope_note = f"project: {selected_proj_name}" if selected_proj_name != "All projects" else "all projects"
+        st.caption(
+            f"Showing {len(filtered)} of {len(interviewers)} interviewers ({scope_note}). "
+            f"Flag rates are from QC records uploaded to this dashboard."
+        )
     else:
         st.info("No interviewers match the current filters.")
