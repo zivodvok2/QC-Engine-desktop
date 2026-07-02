@@ -1,8 +1,8 @@
 import React, { useState } from 'react'
-import { X, ChevronDown, ChevronRight, RotateCcw, Eye, EyeOff, CheckCircle2, AlertCircle, Mail, MessageSquare, ShieldCheck, Loader2 } from 'lucide-react'
+import { X, ChevronDown, ChevronRight, RotateCcw, Eye, EyeOff, CheckCircle2, AlertCircle, Mail, MessageSquare, ShieldCheck, Loader2, QrCode } from 'lucide-react'
 import { relaunchOnboarding } from '../onboarding/OnboardingTooltip'
 import { useAppStore } from '../../store/appStore'
-import { enable2FA, disable2FA } from '../../api/auth'
+import { setupTotp, confirmTotp, disableTotp, type TotpSetupResponse } from '../../api/auth'
 
 const APP_VERSION = '2.0.0'
 
@@ -45,19 +45,59 @@ export function SettingsPanel({ onClose }: Props) {
   const [localKey, setLocalKey] = useState(groqApiKey)
   const [twoFaLoading, setTwoFaLoading] = useState(false)
   const [twoFaError, setTwoFaError] = useState('')
+  const [totpSetup, setTotpSetup] = useState<TotpSetupResponse | null>(null)
+  const [totpConfirmCode, setTotpConfirmCode] = useState('')
+  const [totpSuccess, setTotpSuccess] = useState('')
 
   const saveKey = () => setGroqApiKey(localKey.trim())
   const hasKey = groqApiKey.length > 0
 
-  const toggle2FA = async () => {
+  const startTotpSetup = async () => {
+    if (!authToken) return
+    setTwoFaError('')
+    setTotpSuccess('')
+    setTwoFaLoading(true)
+    try {
+      const resp = await setupTotp(authToken)
+      setTotpSetup(resp)
+      setTotpConfirmCode('')
+    } catch (err) {
+      setTwoFaError((err as Error).message || 'Could not start TOTP setup')
+    } finally {
+      setTwoFaLoading(false)
+    }
+  }
+
+  const handleConfirmTotp = async (e: React.FormEvent) => {
+    e.preventDefault()
     if (!authToken) return
     setTwoFaError('')
     setTwoFaLoading(true)
     try {
-      const updated = authUser?.totp_enabled ? await disable2FA(authToken) : await enable2FA(authToken)
+      const updated = await confirmTotp(authToken, totpConfirmCode.trim())
       setAuthUser(updated)
+      setTotpSetup(null)
+      setTotpConfirmCode('')
+      setTotpSuccess('Google Authenticator 2FA is now active.')
     } catch (err) {
-      setTwoFaError((err as Error).message || 'Could not update 2FA setting')
+      setTwoFaError((err as Error).message || 'Invalid code — try again')
+    } finally {
+      setTwoFaLoading(false)
+    }
+  }
+
+  const handleDisableTotp = async () => {
+    if (!authToken) return
+    setTwoFaError('')
+    setTotpSuccess('')
+    setTwoFaLoading(true)
+    try {
+      const updated = await disableTotp(authToken)
+      setAuthUser(updated)
+      setTotpSetup(null)
+      setTotpSuccess('Two-factor authentication disabled.')
+    } catch (err) {
+      setTwoFaError((err as Error).message || 'Could not disable 2FA')
     } finally {
       setTwoFaLoading(false)
     }
@@ -168,34 +208,98 @@ export function SettingsPanel({ onClose }: Props) {
           </div>
         </section>
 
-        {/* Security — 2FA, only when signed in */}
+        {/* Security — TOTP / Google Authenticator, only when signed in */}
         {authUser && (
           <section className="space-y-3">
             <p className="label">Security</p>
             <div className="flex items-center gap-2 text-xs">
               {authUser.totp_enabled
-                ? <><CheckCircle2 size={12} className="text-accent shrink-0" /><span className="text-accent">Two-factor authentication is on</span></>
+                ? <><CheckCircle2 size={12} className="text-accent shrink-0" /><span className="text-accent">Google Authenticator 2FA is active</span></>
                 : <><AlertCircle size={12} className="text-muted shrink-0" /><span className="text-muted">Two-factor authentication is off</span></>
               }
             </div>
-            <p className="text-xs text-muted leading-relaxed">
-              When enabled, signing in requires a one-time code in addition to your password.
-              This is a demo deployment with no email server yet, so the code is shown on screen
-              instead of being emailed.
-            </p>
             {twoFaError && (
               <p className="text-xs text-critical bg-critical/10 border border-critical/30 rounded-lg px-3 py-2">
                 {twoFaError}
               </p>
             )}
-            <button
-              onClick={toggle2FA}
-              disabled={twoFaLoading}
-              className="w-full flex items-center gap-2 btn-ghost text-sm justify-center"
-            >
-              {twoFaLoading ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
-              {authUser.totp_enabled ? 'Disable 2FA' : 'Enable 2FA'}
-            </button>
+            {totpSuccess && (
+              <p className="text-xs text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">
+                {totpSuccess}
+              </p>
+            )}
+
+            {/* TOTP setup flow — QR code + confirm */}
+            {totpSetup && (
+              <div className="space-y-3 border border-line rounded-lg p-3">
+                <p className="text-xs text-tx font-semibold">Scan with Google Authenticator</p>
+                <div className="flex justify-center">
+                  <img
+                    src={`data:image/png;base64,${totpSetup.qr_base64}`}
+                    alt="TOTP QR code"
+                    className="w-36 h-36 rounded border border-line"
+                  />
+                </div>
+                <p className="text-[10px] text-muted text-center leading-relaxed">
+                  Open <span className="font-semibold">Google Authenticator</span> → tap + → Scan QR code.
+                  Can't scan? Enter this key manually:
+                </p>
+                <p className="text-[10px] font-mono bg-surface2 border border-line rounded px-2 py-1.5 text-center break-all text-tx">
+                  {totpSetup.secret}
+                </p>
+                <form onSubmit={handleConfirmTotp} className="space-y-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="Enter 6-digit code"
+                    value={totpConfirmCode}
+                    onChange={e => setTotpConfirmCode(e.target.value)}
+                    className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors tracking-widest text-center"
+                    required
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setTotpSetup(null); setTwoFaError('') }}
+                      className="flex-1 btn-ghost text-xs"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={twoFaLoading || totpConfirmCode.length < 6}
+                      className="flex-1 btn-primary text-xs flex items-center justify-center gap-1"
+                    >
+                      {twoFaLoading ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />}
+                      Activate
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {!totpSetup && !authUser.totp_enabled && (
+              <button
+                onClick={startTotpSetup}
+                disabled={twoFaLoading}
+                className="w-full flex items-center gap-2 btn-ghost text-sm justify-center"
+              >
+                {twoFaLoading ? <Loader2 size={14} className="animate-spin" /> : <QrCode size={14} />}
+                Set up Google Authenticator
+              </button>
+            )}
+
+            {!totpSetup && authUser.totp_enabled && (
+              <button
+                onClick={handleDisableTotp}
+                disabled={twoFaLoading}
+                className="w-full flex items-center gap-2 btn-ghost text-sm justify-center text-critical hover:text-critical"
+              >
+                {twoFaLoading ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                Disable 2FA
+              </button>
+            )}
           </section>
         )}
 

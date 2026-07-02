@@ -17,6 +17,13 @@ export interface OtpChallenge {
   otp_required: true
   user_id: number
   demo_otp: string
+  is_totp?: boolean
+}
+
+export interface TotpSetupResponse {
+  secret: string
+  provisioning_uri: string
+  qr_base64: string
 }
 
 export async function login(email: string, password: string): Promise<LoginResponse | OtpChallenge> {
@@ -38,6 +45,27 @@ export async function enable2FA(token: string): Promise<AuthUser> {
 
 export async function disable2FA(token: string): Promise<AuthUser> {
   const { data } = await client.post<AuthUser>('/api/auth/disable-2fa', null, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  return data
+}
+
+export async function setupTotp(token: string): Promise<TotpSetupResponse> {
+  const { data } = await client.post<TotpSetupResponse>('/api/auth/setup-totp', null, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  return data
+}
+
+export async function confirmTotp(token: string, code: string): Promise<AuthUser> {
+  const { data } = await client.post<AuthUser>('/api/auth/confirm-totp', { code }, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  return data
+}
+
+export async function disableTotp(token: string): Promise<AuthUser> {
+  const { data } = await client.post<AuthUser>('/api/auth/disable-totp', null, {
     headers: { Authorization: `Bearer ${token}` },
   })
   return data
