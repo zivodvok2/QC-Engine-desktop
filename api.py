@@ -1,24 +1,30 @@
 import asyncio
 import json
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from job_store import REPORTS_DIR, UPLOAD_DIR
 from routers import ai, compare, eda, interviewers, qc
 
 logger = logging.getLogger(__name__)
 
-FILE_MAX_AGE = 3600   # seconds before temp files are removed
-CLEANUP_INTERVAL = 3600  # how often the cleanup loop runs
+FILE_MAX_AGE = 3600
+CLEANUP_INTERVAL = 3600
+
+_SKIP_AUTH = {"/health", "/"}
+
+_raw_keys = os.environ.get("VALID_API_KEYS", "")
+VALID_API_KEYS: set[str] = {k.strip() for k in _raw_keys.split(",") if k.strip()}
 
 
 async def _cleanup_loop() -> None:
-    """Remove uploaded files and generated reports older than FILE_MAX_AGE."""
     while True:
         await asyncio.sleep(CLEANUP_INTERVAL)
         now = time.time()
@@ -54,6 +60,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def api_key_guard(request: Request, call_next):
+    if request.method == "OPTIONS" or request.url.path in _SKIP_AUTH:
+        return await call_next(request)
+    if VALID_API_KEYS:
+        key = request.headers.get("X-API-Key", "")
+        if key not in VALID_API_KEYS:
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+    return await call_next(request)
+
+
 app.include_router(qc.router, prefix="/api")
 app.include_router(eda.router, prefix="/api")
 app.include_router(ai.router, prefix="/api")
@@ -68,3 +86,4 @@ async def health():
     except Exception:
         version = "unknown"
     return {"status": "ok", "version": version}
+
