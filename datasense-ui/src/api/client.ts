@@ -1,19 +1,30 @@
 import axios from 'axios'
 
-// In dev, Vite proxies /api → http://localhost:8000 (no CORS issues).
-// In prod, set VITE_API_URL to your deployed backend URL.
-const baseURL = import.meta.env.VITE_API_URL ?? ''
+// QC engine client → Servallab Render backend (https://servalab.onrender.com)
+// In dev and prod: always calls Servallab directly (absolute URL, bypasses Vite proxy)
+// Override with VITE_QC_API_URL if needed
+const qcBaseURL = import.meta.env.VITE_QC_API_URL ?? 'https://servalab.onrender.com'
 
-export const client = axios.create({
-  baseURL,
+export const qcClient = axios.create({
+  baseURL: qcBaseURL,
   timeout: 120_000,
 })
 
-client.interceptors.response.use(
+// Dashboard/auth client → this project's local backend (api.py)
+// In dev: Vite proxies /api → http://localhost:8000 (empty baseURL = relative)
+// In prod: set VITE_DASHBOARD_API_URL to the client's deployed backend URL
+const dashboardBaseURL = import.meta.env.VITE_DASHBOARD_API_URL ?? ''
+
+export const dashboardClient = axios.create({
+  baseURL: dashboardBaseURL,
+  timeout: 120_000,
+})
+
+// 401 on dashboard calls → log out and re-prompt login
+dashboardClient.interceptors.response.use(
   (res) => res,
   (err) => {
     if (err.response?.status === 401) {
-      // Lazy-import the store to avoid circular deps
       import('../store/appStore').then(({ useAppStore }) => {
         const { logoutUser, openLogin } = useAppStore.getState()
         logoutUser()
@@ -30,3 +41,6 @@ client.interceptors.response.use(
     return Promise.reject(Object.assign(new Error(message), { status: err.response?.status }))
   },
 )
+
+// `client` alias → qcClient (used by upload, qc, eda, interviewers, compare, ai)
+export const client = qcClient

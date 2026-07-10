@@ -1,4 +1,4 @@
-import { client } from './client'
+import { dashboardClient as client } from './client'
 
 function authHeader(token: string) {
   return { Authorization: `Bearer ${token}` }

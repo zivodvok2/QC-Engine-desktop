@@ -1,4 +1,4 @@
-import { client } from './client'
+import { dashboardClient as client } from './client'
 
 export interface Project {
   id: number
