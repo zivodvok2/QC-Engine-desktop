@@ -4,10 +4,12 @@ import axios from 'axios'
 // In dev and prod: always calls Servallab directly (absolute URL, bypasses Vite proxy)
 // Override with VITE_QC_API_URL if needed
 const qcBaseURL = import.meta.env.VITE_QC_API_URL ?? 'https://servalab.onrender.com'
+const qcApiKey  = import.meta.env.VITE_QC_API_KEY ?? ''
 
 export const qcClient = axios.create({
   baseURL: qcBaseURL,
   timeout: 120_000,
+  headers: qcApiKey ? { 'X-API-Key': qcApiKey } : {},
 })
 
 // Dashboard/auth client → this project's local backend (api.py)
