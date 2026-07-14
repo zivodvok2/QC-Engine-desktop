@@ -1,23 +1,23 @@
 import React, { useState } from 'react'
-import { X, LogIn, UserPlus, Loader2, ShieldCheck } from 'lucide-react'
+import { X, LogIn, Mail, KeyRound, Loader2, ShieldCheck } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
-import { login, register, verifyOtp } from '../../api/auth'
+import { login, verifyOtp, requestPasswordReset, resetPassword } from '../../api/auth'
 
-type Tab = 'login' | 'register'
+type Flow = 'login' | 'forgot_password' | 'reset_password'
 
 export function LoginModal() {
   const { closeLogin, loginUser } = useAppStore()
-  const [tab, setTab] = useState<Tab>('login')
+  const [flow, setFlow] = useState<Flow>('login')
 
-  // login fields
+  // Login fields
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
 
-  // register fields
-  const [rName, setRName] = useState('')
-  const [rEmail, setREmail] = useState('')
-  const [rPassword, setRPassword] = useState('')
-  const [rPassword2, setRPassword2] = useState('')
+  // Forgot password fields
+  const [forgotEmail, setForgotEmail] = useState('')
+  const [resetToken, setResetToken] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [newPassword2, setNewPassword2] = useState('')
 
   // 2FA OTP step
   const [otpUserId, setOtpUserId] = useState<number | null>(null)
@@ -64,24 +64,69 @@ export function LoginModal() {
     }
   }
 
-  const handleRegister = async (e: React.FormEvent) => {
+  const handleRequestPasswordReset = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
     setSuccess('')
-    if (rPassword !== rPassword2) { setError('Passwords do not match'); return }
-    if (rPassword.length < 8) { setError('Password must be at least 8 characters'); return }
     setLoading(true)
     try {
-      const res = await register(rEmail.trim().toLowerCase(), rPassword, rName.trim())
-      loginUser(res.user, res.token)
+      await requestPasswordReset(forgotEmail.trim().toLowerCase())
+      setSuccess('If an account with that email exists, a password reset link has been sent.')
     } catch (err) {
-      setError((err as Error).message || 'Registration failed')
+      setError((err as Error).message || 'Failed to request password reset.')
     } finally {
       setLoading(false)
     }
   }
 
-  const switchTab = (t: Tab) => { setTab(t); setError(''); setSuccess('') }
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError('')
+    setSuccess('')
+    if (newPassword !== newPassword2) {
+      setError('Passwords do not match.')
+      return
+    }
+    if (newPassword.length < 8) {
+      setError('Password must be at least 8 characters.')
+      return
+    }
+    setLoading(true)
+    try {
+      await resetPassword(resetToken, newPassword)
+      setSuccess('Password has been reset successfully. You can now log in.')
+      setFlow('login')
+      setEmail(forgotEmail) // Pre-fill email for convenience
+      setPassword('')
+    } catch (err) {
+      setError((err as Error).message || 'Failed to reset password.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const switchFlow = (f: Flow) => {
+    setFlow(f)
+    setError('')
+    setSuccess('')
+    setOtpUserId(null) // Reset OTP flow if switching
+    setOtpCode('')
+    setDemoOtp('')
+    setIsTotp(false)
+    if (f === 'forgot_password' && email) {
+      setForgotEmail(email) // Pre-fill forgot email from login form
+    }
+  }
+
+  const getHeader = () => {
+    if (otpUserId !== null) return { icon: <ShieldCheck size={15} className="text-accent" />, title: 'Two-factor verification' }
+    if (flow === 'login') return { icon: <LogIn size={15} className="text-accent" />, title: 'Sign in to Servalab' }
+    if (flow === 'forgot_password') return { icon: <Mail size={15} className="text-accent" />, title: 'Forgot password?' }
+    if (flow === 'reset_password') return { icon: <KeyRound size={15} className="text-accent" />, title: 'Reset password' }
+    return { icon: <LogIn size={15} className="text-accent" />, title: 'Servalab' } // Default
+  }
+
+  const { icon, title } = getHeader()
 
   return (
     <div
@@ -92,13 +137,9 @@ export function LoginModal() {
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-line">
           <div className="flex items-center gap-2">
-            {otpUserId !== null
-              ? <ShieldCheck size={15} className="text-accent" />
-              : tab === 'login'
-                ? <LogIn size={15} className="text-accent" />
-                : <UserPlus size={15} className="text-accent" />}
+            {icon}
             <span className="font-display font-bold text-sm text-tx">
-              {otpUserId !== null ? 'Two-factor verification' : tab === 'login' ? 'Sign in to Servalab' : 'Create an account'}
+              {title}
             </span>
           </div>
           <button
@@ -155,7 +196,7 @@ export function LoginModal() {
             </button>
             <button
               type="button"
-              onClick={() => { setOtpUserId(null); setOtpCode(''); setDemoOtp(''); setIsTotp(false); setError('') }}
+              onClick={() => { setOtpUserId(null); setOtpCode(''); setDemoOtp(''); setIsTotp(false); setError(''); setFlow('login') }}
               className="text-[11px] text-muted text-center w-full underline underline-offset-2"
             >
               Back to sign in
@@ -163,27 +204,7 @@ export function LoginModal() {
           </form>
         )}
 
-        {otpUserId === null && (
-        <>
-        {/* Tab bar */}
-        <div className="flex border-b border-line">
-          {(['login', 'register'] as Tab[]).map((t) => (
-            <button
-              key={t}
-              onClick={() => switchTab(t)}
-              className={`flex-1 py-2.5 text-xs font-medium transition-colors ${
-                tab === t
-                  ? 'text-accent border-b-2 border-accent'
-                  : 'text-muted hover:text-tx'
-              }`}
-            >
-              {t === 'login' ? 'Sign In' : 'Register'}
-            </button>
-          ))}
-        </div>
-
-        {/* Login form */}
-        {tab === 'login' && (
+        {otpUserId === null && flow === 'login' && (
           <form onSubmit={handleLogin} className="p-5 space-y-4">
             <p className="text-xs text-muted">
               Use your Servalab account to save QC results to projects and access the dashboard.
@@ -201,7 +222,16 @@ export function LoginModal() {
                 />
               </div>
               <div>
-                <label className="label mb-1 block">Password</label>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="label block">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => switchFlow('forgot_password')}
+                    className="text-[11px] text-accent hover:underline underline-offset-2"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
                 <input
                   type="password"
                   value={password}
@@ -225,66 +255,25 @@ export function LoginModal() {
               {loading ? <Loader2 size={14} className="animate-spin" /> : <LogIn size={14} />}
               {loading ? 'Signing in…' : 'Sign in'}
             </button>
-            <p className="text-[11px] text-muted text-center">
-              No account?{' '}
-              <button type="button" onClick={() => switchTab('register')} className="text-accent underline underline-offset-2">
-                Register here
-              </button>
-            </p>
           </form>
         )}
 
-        {/* Register form */}
-        {tab === 'register' && (
-          <form onSubmit={handleRegister} className="p-5 space-y-4">
+        {otpUserId === null && flow === 'forgot_password' && (
+          <form onSubmit={handleRequestPasswordReset} className="p-5 space-y-4">
             <p className="text-xs text-muted">
-              New accounts are set to a basic role. An admin will assign your full access level.
+              Enter your email address and we'll send you a link to reset your password.
             </p>
-            <div className="space-y-3">
-              <div>
-                <label className="label mb-1 block">Full name</label>
-                <input
-                  type="text"
-                  value={rName}
-                  onChange={(e) => setRName(e.target.value)}
-                  placeholder="Your name"
-                  required
-                  className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
-              <div>
-                <label className="label mb-1 block">Email</label>
-                <input
-                  type="email"
-                  value={rEmail}
-                  onChange={(e) => setREmail(e.target.value)}
-                  placeholder="you@example.com"
-                  required
-                  className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
-              <div>
-                <label className="label mb-1 block">Password</label>
-                <input
-                  type="password"
-                  value={rPassword}
-                  onChange={(e) => setRPassword(e.target.value)}
-                  placeholder="Min. 8 characters"
-                  required
-                  className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
-              <div>
-                <label className="label mb-1 block">Confirm password</label>
-                <input
-                  type="password"
-                  value={rPassword2}
-                  onChange={(e) => setRPassword2(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                  className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
+            <div>
+              <label className="label mb-1 block">Email</label>
+              <input
+                type="email"
+                value={forgotEmail}
+                onChange={(e) => setForgotEmail(e.target.value)}
+                placeholder="you@example.com"
+                required
+                autoFocus
+                className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+              />
             </div>
             {error && (
               <p className="text-xs text-critical bg-critical/10 border border-critical/30 rounded-lg px-3 py-2">
@@ -301,18 +290,78 @@ export function LoginModal() {
               disabled={loading}
               className="w-full btn-primary flex items-center justify-center gap-2"
             >
-              {loading ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
-              {loading ? 'Creating account…' : 'Create account'}
+              {loading ? <Loader2 size={14} className="animate-spin" /> : <Mail size={14} />}
+              {loading ? 'Sending link…' : 'Send reset link'}
             </button>
-            <p className="text-[11px] text-muted text-center">
-              Already have an account?{' '}
-              <button type="button" onClick={() => switchTab('login')} className="text-accent underline underline-offset-2">
-                Sign in
-              </button>
-            </p>
+            <button
+              type="button"
+              onClick={() => switchFlow('login')}
+              className="text-[11px] text-muted text-center w-full underline underline-offset-2"
+            >
+              Back to sign in
+            </button>
           </form>
         )}
-        </>
+
+        {otpUserId === null && flow === 'reset_password' && (
+          <form onSubmit={handleResetPassword} className="p-5 space-y-4">
+            <p className="text-xs text-muted">
+              Enter your new password below.
+            </p>
+            <input
+              type="hidden"
+              value={resetToken}
+              onChange={(e) => setResetToken(e.target.value)}
+            />
+            <div>
+              <label className="label mb-1 block">New password</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Min. 8 characters"
+                required
+                autoFocus
+                className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+              />
+            </div>
+            <div>
+              <label className="label mb-1 block">Confirm new password</label>
+              <input
+                type="password"
+                value={newPassword2}
+                onChange={(e) => setNewPassword2(e.target.value)}
+                placeholder="••••••••"
+                required
+                className="w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+              />
+            </div>
+            {error && (
+              <p className="text-xs text-critical bg-critical/10 border border-critical/30 rounded-lg px-3 py-2">
+                {error}
+              </p>
+            )}
+            {success && (
+              <p className="text-xs text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">
+                {success}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full btn-primary flex items-center justify-center gap-2"
+            >
+              {loading ? <Loader2 size={14} className="animate-spin" /> : <KeyRound size={14} />}
+              {loading ? 'Resetting password…' : 'Reset password'}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchFlow('login')}
+              className="text-[11px] text-muted text-center w-full underline underline-offset-2"
+            >
+              Back to sign in
+            </button>
+          </form>
         )}
       </div>
     </div>

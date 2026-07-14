@@ -71,12 +71,13 @@ export async function disableTotp(token: string): Promise<AuthUser> {
   return data
 }
 
-export async function register(email: string, password: string, fullName: string): Promise<LoginResponse> {
-  const { data } = await client.post<LoginResponse>('/api/auth/register', {
-    email,
-    password,
-    full_name: fullName,
-  })
+export async function requestPasswordReset(email: string): Promise<{ status: string }> {
+  const { data } = await client.post<{ status: string }>('/api/auth/request-password-reset', { email })
+  return data
+}
+
+export async function resetPassword(token: string, password: string): Promise<{ status: string }> {
+  const { data } = await client.post<{ status: string }>('/api/auth/reset-password', { token, password })
   return data
 }
 
