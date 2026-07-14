@@ -249,6 +249,45 @@ def toggle_user_active(user_id: int, is_active: int):
     conn.close()
 
 
+def update_user_password(user_id: int, new_hash: str):
+    conn = get_conn()
+    conn.execute("UPDATE users SET password_hash=%s WHERE id=%s", (new_hash, user_id))
+    conn.commit()
+    conn.close()
+
+
+def create_password_reset_token(user_id: int, token_hash: str, expires_at_iso: str) -> int:
+    conn = get_conn()
+    cur = conn.execute(
+        "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (%s,%s,%s)",
+        (user_id, token_hash, expires_at_iso),
+    )
+    conn.commit()
+    new_id = getattr(cur, "_lastrowid", None) or getattr(cur, "lastrowid", None)
+    conn.close()
+    return new_id
+
+
+def get_password_reset_token(token_hash: str) -> Optional[dict]:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT * FROM password_reset_tokens WHERE token_hash=%s",
+        (token_hash,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def consume_password_reset_token(token_id: int) -> None:
+    conn = get_conn()
+    conn.execute(
+        "UPDATE password_reset_tokens SET used=1 WHERE id=%s",
+        (token_id,),
+    )
+    conn.commit()
+    conn.close()
+
+
 # ── Projects ───────────────────────────────────────────────────────────────────
 
 def get_all_projects() -> list:
@@ -728,7 +767,7 @@ def init_tables():
     conn = get_conn()
 
     tables = [
-        """CREATE TABLE IF NOT EXISTS users (
+            """CREATE TABLE IF NOT EXISTS users (
             id SERIAL PRIMARY KEY,
             email TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
@@ -739,8 +778,17 @@ def init_tables():
             created_by INTEGER REFERENCES users(id),
             interviewer_code TEXT,
             totp_enabled INTEGER DEFAULT 0,
+            totp_secret TEXT,
             otp_code TEXT,
             otp_expires_at TEXT
+        )""",
+        """CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS projects (
             id SERIAL PRIMARY KEY,
