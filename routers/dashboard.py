@@ -148,7 +148,8 @@ class RequestPasswordResetBody(BaseModel):
     email: str
 
 class ResetPasswordBody(BaseModel):
-    token: str
+    email: str
+    code: str
     password: str
 
 
@@ -545,8 +546,8 @@ def create_user(body: CreateUserBody, user: dict = Depends(get_current_user)):
 
 # ── Password Reset Endpoints ───────────────────────────────────────────────────
 
-def _send_password_reset_email(email: str, reset_link: str) -> bool:
-    """Send a password reset email to the user. Returns True if sent."""
+def _send_password_reset_email(email: str, code: str) -> bool:
+    """Send a password reset code to the user. Returns True if sent."""
     smtp_host = os.environ.get("SMTP_HOST")
     smtp_port = os.environ.get("SMTP_PORT")
     smtp_user = os.environ.get("SMTP_USER")
@@ -559,12 +560,12 @@ def _send_password_reset_email(email: str, reset_link: str) -> bool:
     try:
         body = (
             f"You have requested to reset your QC Central password.\n\n"
-            f"Please click on the following link to reset your password: {reset_link}\n\n"
-            f"This link is valid for 1 hour.\n\n"
+            f"Your password reset code is: {code}\n\n"
+            f"This code is valid for 1 hour.\n\n"
             f"If you did not request a password reset, please ignore this email."
         )
         msg = MIMEText(body)
-        msg["Subject"] = "[QC Central] Password Reset Request"
+        msg["Subject"] = "[QC Central] Password Reset Code"
         msg["From"] = smtp_user
         msg["To"] = email
 
@@ -582,60 +583,44 @@ async def request_password_reset(body: RequestPasswordResetBody, request: Reques
     _require_db()
     user = shared_db.get_user_by_email(body.email.strip().lower())
     if not user:
-        # For security, always return success even if email not found
         return {"status": "ok"}
 
-    # Generate a secure token
-    token = secrets.token_urlsafe(32)
-    token_hash = bcrypt.hashpw(token.encode(), bcrypt.gensalt()).decode()
-    expires_at = datetime.utcnow() + timedelta(hours=1) # Token valid for 1 hour
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    code_hash = bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode()
+    expires_at = datetime.utcnow() + timedelta(hours=1)
 
-    shared_db.create_password_reset_token(
-        user["id"], token_hash, expires_at.isoformat()
-    )
+    shared_db.create_password_reset_token(user["id"], code_hash, expires_at.isoformat())
 
-    frontend_url = request.headers.get("origin") or os.environ.get("FRONTEND_URL", "http://localhost:5173")
-    reset_link = f"{frontend_url}/reset-password?token={token}"
-
-    smtp_configured = all([
-        os.environ.get("SMTP_HOST"),
-        os.environ.get("SMTP_USER"),
-        os.environ.get("SMTP_PASS"),
-    ])
+    smtp_configured = all([os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER"), os.environ.get("SMTP_PASS")])
     if not smtp_configured:
-        raise HTTPException(
-            status_code=503,
-            detail="Email is not configured on this server. Contact your administrator to set up SMTP.",
-        )
-    if _send_password_reset_email(user["email"], reset_link):
-        return {"status": "ok"}
-    else:
-        print(f"Failed to send password reset email to {user['email']}.")
-        raise HTTPException(status_code=503, detail="Failed to send reset email. Check SMTP settings.")
+        raise HTTPException(status_code=503, detail="Email is not configured on this server.")
+
+    email_sent = _send_password_reset_email(user["email"], code)
+    demo = "" if email_sent else code
+    return {"status": "ok", "demo_code": demo}
 
 
 @router.post("/auth/reset-password")
 async def reset_password(body: ResetPasswordBody):
     _require_db()
-    
-    # In a real application, you might decode the token to get the user ID
-    # For now, we fetch by token_hash
-    reset_token_record = shared_db.get_password_reset_token(body.token)
-    
-    if not reset_token_record or reset_token_record["used"]:
-        raise HTTPException(status_code=400, detail="Invalid or expired token.")
 
-    token_issued_at = datetime.fromisoformat(reset_token_record["expires_at"])
-    if datetime.utcnow() > token_issued_at:
-        raise HTTPException(status_code=400, detail="Invalid or expired token.")
-
-    user = shared_db.get_user_by_id(reset_token_record["user_id"])
+    user = shared_db.get_user_by_email(body.email.strip().lower())
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(status_code=400, detail="Invalid or expired code.")
+
+    record = shared_db.get_latest_password_reset_token_by_user(user["id"])
+    if not record:
+        raise HTTPException(status_code=400, detail="Invalid or expired code.")
+
+    if datetime.utcnow() > datetime.fromisoformat(record["expires_at"]):
+        raise HTTPException(status_code=400, detail="Invalid or expired code.")
+
+    if not bcrypt.checkpw(body.code.encode(), record["token_hash"].encode()):
+        raise HTTPException(status_code=400, detail="Invalid or expired code.")
 
     new_password_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     shared_db.update_user_password(user["id"], new_password_hash)
-    shared_db.consume_password_reset_token(reset_token_record["id"])
+    shared_db.consume_password_reset_token(record["id"])
 
     return {"status": "ok"}
 

@@ -3,7 +3,7 @@ import { LogIn, Mail, KeyRound, Loader2, ShieldCheck } from 'lucide-react'
 import { useAppStore } from '../store/appStore'
 import { login, verifyOtp, requestPasswordReset, resetPassword } from '../api/auth'
 
-type Flow = 'login' | 'forgot_password' | 'reset_password'
+type Flow = 'login' | 'forgot_password'
 
 export function LoginPage() {
   const { loginUser } = useAppStore()
@@ -12,7 +12,9 @@ export function LoginPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [forgotEmail, setForgotEmail] = useState('')
-  const [resetToken, setResetToken] = useState('')
+  const [resetCode, setResetCode] = useState('')
+  const [resetDemoCode, setResetDemoCode] = useState('')
+  const [resetCodeSent, setResetCodeSent] = useState(false)
   const [newPassword, setNewPassword] = useState('')
   const [newPassword2, setNewPassword2] = useState('')
 
@@ -64,8 +66,9 @@ export function LoginPage() {
     setSuccess('')
     setLoading(true)
     try {
-      await requestPasswordReset(forgotEmail.trim().toLowerCase())
-      setSuccess('If an account with that email exists, a reset link has been sent.')
+      const res = await requestPasswordReset(forgotEmail.trim().toLowerCase())
+      setResetCodeSent(true)
+      setResetDemoCode(res.demo_code ?? '')
     } catch (err) {
       setError((err as Error).message || 'Failed to request password reset.')
     } finally {
@@ -81,7 +84,7 @@ export function LoginPage() {
     if (newPassword.length < 8) { setError('Password must be at least 8 characters.'); return }
     setLoading(true)
     try {
-      await resetPassword(resetToken, newPassword)
+      await resetPassword(forgotEmail.trim().toLowerCase(), resetCode.trim(), newPassword)
       setSuccess('Password reset successfully. You can now sign in.')
       setFlow('login')
       setEmail(forgotEmail)
@@ -100,6 +103,11 @@ export function LoginPage() {
     setOtpUserId(null)
     setOtpCode('')
     setDemoOtp('')
+    setResetCodeSent(false)
+    setResetCode('')
+    setResetDemoCode('')
+    setNewPassword('')
+    setNewPassword2('')
     if (f === 'forgot_password' && email) setForgotEmail(email)
   }
 
@@ -239,12 +247,12 @@ export function LoginPage() {
             </div>
           )}
 
-          {/* Forgot password */}
-          {otpUserId === null && flow === 'forgot_password' && (
+          {/* Forgot password — email step */}
+          {otpUserId === null && flow === 'forgot_password' && !resetCodeSent && (
             <div className="space-y-6">
               <div>
                 <h2 className="font-display font-bold text-2xl text-tx">Forgot password?</h2>
-                <p className="text-sm text-muted mt-1">Enter your email and we'll send you a reset link.</p>
+                <p className="text-sm text-muted mt-1">Enter your email and we'll send you a reset code.</p>
               </div>
               <form onSubmit={handleRequestPasswordReset} className="space-y-4">
                 <div>
@@ -260,10 +268,9 @@ export function LoginPage() {
                   />
                 </div>
                 {error && <p className="text-xs text-critical bg-critical/10 border border-critical/30 rounded-lg px-3 py-2">{error}</p>}
-                {success && <p className="text-xs text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">{success}</p>}
                 <button type="submit" disabled={loading} className="w-full btn-primary flex items-center justify-center gap-2 py-2.5">
                   {loading ? <Loader2 size={14} className="animate-spin" /> : <Mail size={14} />}
-                  {loading ? 'Sending…' : 'Send reset link'}
+                  {loading ? 'Sending…' : 'Send reset code'}
                 </button>
                 <button type="button" onClick={() => switchFlow('login')} className="text-[11px] text-muted text-center w-full underline underline-offset-2">
                   Back to sign in
@@ -272,15 +279,36 @@ export function LoginPage() {
             </div>
           )}
 
-          {/* Reset password */}
-          {otpUserId === null && flow === 'reset_password' && (
+          {/* Forgot password — code + new password step */}
+          {otpUserId === null && flow === 'forgot_password' && resetCodeSent && (
             <div className="space-y-6">
               <div>
-                <h2 className="font-display font-bold text-2xl text-tx">Reset password</h2>
-                <p className="text-sm text-muted mt-1">Enter your new password below.</p>
+                <div className="flex items-center gap-2 mb-1">
+                  <ShieldCheck size={18} className="text-accent" />
+                  <h2 className="font-display font-bold text-2xl text-tx">Check your email</h2>
+                </div>
+                <p className="text-sm text-muted">Enter the 6-digit code sent to {forgotEmail} and choose a new password.</p>
+                {resetDemoCode && (
+                  <p className="mt-2 text-xs text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">
+                    Dev fallback — code: <span className="font-mono font-bold">{resetDemoCode}</span>
+                  </p>
+                )}
               </div>
               <form onSubmit={handleResetPassword} className="space-y-4">
-                <input type="hidden" value={resetToken} onChange={(e) => setResetToken(e.target.value)} />
+                <div>
+                  <label className="label mb-1 block">Reset code</label>
+                  <input
+                    type="text"
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value)}
+                    placeholder="000000"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    autoFocus
+                    className="w-full bg-surface border border-line rounded-lg px-3 py-2.5 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors tracking-widest"
+                  />
+                </div>
                 <div>
                   <label className="label mb-1 block">New password</label>
                   <input
@@ -289,7 +317,6 @@ export function LoginPage() {
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Min. 8 characters"
                     required
-                    autoFocus
                     className="w-full bg-surface border border-line rounded-lg px-3 py-2.5 text-sm text-tx placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
                   />
                 </div>

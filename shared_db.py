@@ -286,6 +286,16 @@ def get_password_reset_token(token_hash: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def get_latest_password_reset_token_by_user(user_id: int) -> Optional[dict]:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT * FROM password_reset_tokens WHERE user_id=%s AND used=0 ORDER BY id DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
 def consume_password_reset_token(token_id: int) -> None:
     conn = get_conn()
     conn.execute(
