@@ -6,7 +6,10 @@ import io
 import os
 import random
 import uuid
-from datetime import date, timedelta
+import smtplib
+import secrets
+from datetime import date, datetime, timedelta
+from email.mime.text import MIMEText
 from typing import Any, Dict, List, Optional
 
 import bcrypt
@@ -16,7 +19,7 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
@@ -141,11 +144,12 @@ def _normalise_listen_in(df: pd.DataFrame) -> list:
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────
 
-class CreateUserBody(BaseModel):
+class RequestPasswordResetBody(BaseModel):
     email: str
+
+class ResetPasswordBody(BaseModel):
+    token: str
     password: str
-    full_name: str
-    role: str
 
 
 class UpdateRoleBody(BaseModel):
@@ -516,20 +520,94 @@ def list_users(user: dict = Depends(get_current_user)):
     return shared_db.get_all_users()
 
 
-@router.post("/users")
-def create_user(body: CreateUserBody, user: dict = Depends(get_current_user)):
+# ── Password Reset Endpoints ───────────────────────────────────────────────────
+
+def _send_password_reset_email(email: str, reset_link: str) -> bool:
+    """Send a password reset email to the user. Returns True if sent."""
+    smtp_host = os.environ.get("SMTP_HOST")
+    smtp_port = os.environ.get("SMTP_PORT")
+    smtp_user = os.environ.get("SMTP_USER")
+    smtp_pass = os.environ.get("SMTP_PASS")
+
+    if not all([smtp_host, smtp_port, smtp_user, smtp_pass]):
+        print("SMTP server not configured. Cannot send password reset email.")
+        return False
+
+    try:
+        body = (
+            f"You have requested to reset your Servalab password.\n\n"
+            f"Please click on the following link to reset your password: {reset_link}\n\n"
+            f"This link is valid for 1 hour.\n\n"
+            f"If you did not request a password reset, please ignore this email."
+        )
+        msg = MIMEText(body)
+        msg["Subject"] = "[Servalab] Password Reset Request"
+        msg["From"] = smtp_user
+        msg["To"] = email
+
+        with smtplib.SMTP(smtp_host, int(smtp_port)) as s:
+            s.starttls()
+            s.login(smtp_user, smtp_pass)
+            s.send_message(msg)
+        return True
+    except Exception as e:
+        print(f"Failed to send password reset email to {email}: {e}")
+        return False
+
+@router.post("/auth/request-password-reset")
+async def request_password_reset(body: RequestPasswordResetBody, request: Request):
     _require_db()
-    _require_admin(user)
-    pw_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
-    ok, err = shared_db.create_user(
-        email=body.email.strip().lower(),
-        password_hash=pw_hash,
-        full_name=body.full_name,
-        role=body.role,
-        created_by=user["id"],
+    user = shared_db.get_user_by_email(body.email.strip().lower())
+    if not user:
+        # For security, always return success even if email not found
+        return {"status": "ok"}
+
+    # Generate a secure token
+    token = secrets.token_urlsafe(32)
+    token_hash = bcrypt.hashpw(token.encode(), bcrypt.gensalt()).decode()
+    expires_at = datetime.utcnow() + timedelta(hours=1) # Token valid for 1 hour
+
+    shared_db.create_password_reset_token(
+        user["id"], token_hash, expires_at.isoformat()
     )
-    if not ok:
-        raise HTTPException(status_code=400, detail=err)
+
+    # Construct the reset link. Assumes frontend is served from root or specific path
+    # Frontend will handle the routing, e.g., /reset-password?token=XYZ
+    frontend_url = str(request.url).replace(request.url.path, "")
+    reset_link = f"{frontend_url}/reset-password?token={token}"
+
+    if _send_password_reset_email(user["email"], reset_link):
+        return {"status": "ok"}
+    else:
+        # In a production system, you might log this error or send an admin notification
+        # But to the user, we still indicate success for security reasons.
+        print(f"Failed to send password reset email to {user['email']}.")
+        return {"status": "ok"}
+
+
+@router.post("/auth/reset-password")
+async def reset_password(body: ResetPasswordBody):
+    _require_db()
+    
+    # In a real application, you might decode the token to get the user ID
+    # For now, we fetch by token_hash
+    reset_token_record = shared_db.get_password_reset_token(body.token)
+    
+    if not reset_token_record or reset_token_record["used"]:
+        raise HTTPException(status_code=400, detail="Invalid or expired token.")
+
+    token_issued_at = datetime.fromisoformat(reset_token_record["expires_at"])
+    if datetime.utcnow() > token_issued_at:
+        raise HTTPException(status_code=400, detail="Invalid or expired token.")
+
+    user = shared_db.get_user_by_id(reset_token_record["user_id"])
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    new_password_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    shared_db.update_user_password(user["id"], new_password_hash)
+    shared_db.consume_password_reset_token(reset_token_record["id"])
+
     return {"status": "ok"}
 
 

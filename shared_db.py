@@ -174,23 +174,6 @@ def get_all_users() -> list:
     return [dict(r) for r in rows]
 
 
-def create_user(email: str, password_hash: str, full_name: str, role: str, created_by=None):
-    conn = get_conn()
-    try:
-        conn.execute(
-            "INSERT INTO users (email, password_hash, full_name, role, created_by) VALUES (%s,%s,%s,%s,%s)",
-            (email, password_hash, full_name, role, created_by),
-        )
-        conn.commit()
-        return True, None
-    except psycopg2.errors.UniqueViolation:
-        return False, "Email already registered."
-    except Exception:
-        return False, "Email already registered."
-    finally:
-        conn.close()
-
-
 def set_user_otp(user_id: int, otp_hash: str, expires_at_iso: str):
     conn = get_conn()
     conn.execute(
