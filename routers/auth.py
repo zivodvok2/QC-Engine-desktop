@@ -154,18 +154,13 @@ def login(req: LoginRequest):
     if not user or not _verify_password(req.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
-    if user.get("totp_enabled"):
-        # Always use email OTP — TOTP/Google Authenticator is no longer used at login
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        otp_hash = bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode()
-        expires_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=OTP_EXPIRE_MINUTES)).isoformat()
-        shared_db.set_user_otp(user["id"], otp_hash, expires_at)
-        email_sent = _send_otp_email(user["email"], code)
-        demo = "" if email_sent else code
-        return OtpChallenge(user_id=user["id"], demo_otp=demo)
-
-    token = _make_token(user["id"])
-    return LoginResponse(token=token, user=_user_out(user))
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    otp_hash = bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode()
+    expires_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=OTP_EXPIRE_MINUTES)).isoformat()
+    shared_db.set_user_otp(user["id"], otp_hash, expires_at)
+    email_sent = _send_otp_email(user["email"], code)
+    demo = "" if email_sent else code
+    return OtpChallenge(user_id=user["id"], demo_otp=demo)
 
 
 @router.post("/auth/verify-otp", response_model=LoginResponse)
