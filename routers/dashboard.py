@@ -594,7 +594,7 @@ async def request_password_reset(body: RequestPasswordResetBody, request: Reques
         user["id"], token_hash, expires_at.isoformat()
     )
 
-    frontend_url = os.environ.get("FRONTEND_URL") or str(request.url).replace(request.url.path, "").replace(":8000", ":5173")
+    frontend_url = request.headers.get("origin") or os.environ.get("FRONTEND_URL", "http://localhost:5173")
     reset_link = f"{frontend_url}/reset-password?token={token}"
 
     smtp_configured = all([
