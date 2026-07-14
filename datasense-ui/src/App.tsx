@@ -20,8 +20,8 @@ import { Quotas } from './components/tabs/Quotas'
 import { Demos } from './components/tabs/Demos'
 import { OnboardingTooltip } from './components/onboarding/OnboardingTooltip'
 import { SettingsPanel } from './components/settings/SettingsPanel'
-import { LoginModal } from './components/auth/LoginModal'
 import { Dashboard } from './components/dashboard/Dashboard'
+import { LoginPage } from './pages/LoginPage' // Import the new full-page login component
 import { useAppStore, IS_DASHBOARD_DOMAIN } from './store/appStore'
 
 const qc = new QueryClient({
@@ -162,7 +162,7 @@ function TabContent() {
 }
 
 function AppShell() {
-  const { fileId, activeTab, demosOpen, settingsOpen, loginOpen, openSettings, closeSettings, dashboardMode, setDashboardMode } = useAppStore()
+  const { fileId, activeTab, demosOpen, settingsOpen, openSettings, closeSettings, dashboardMode, setDashboardMode } = useAppStore() // Removed loginOpen
 
   useEffect(() => {
     if (IS_DASHBOARD_DOMAIN) setDashboardMode(true)
@@ -192,17 +192,18 @@ function AppShell() {
         </>
       )}
       {settingsOpen && <SettingsPanel onClose={closeSettings} />}
-      {loginOpen && <LoginModal />}
     </div>
   )
 }
 
 export default function App() {
+  const { loginOpen } = useAppStore(); // Get loginOpen state here
+
   return (
     <QueryClientProvider client={qc}>
       <ThemeSync />
       <OnboardingTooltip />
-      <AppShell />
+      {loginOpen ? <LoginPage /> : <AppShell />} {/* Conditional rendering */}
     </QueryClientProvider>
   )
 }
