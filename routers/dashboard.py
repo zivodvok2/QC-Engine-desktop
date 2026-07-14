@@ -152,6 +152,13 @@ class ResetPasswordBody(BaseModel):
     password: str
 
 
+class CreateUserBody(BaseModel):
+    email: str
+    password: str
+    full_name: str
+    role: str
+
+
 class UpdateRoleBody(BaseModel):
     role: str
 
@@ -520,6 +527,22 @@ def list_users(user: dict = Depends(get_current_user)):
     return shared_db.get_all_users()
 
 
+@router.post("/users", status_code=201)
+def create_user(body: CreateUserBody, user: dict = Depends(get_current_user)):
+    _require_db()
+    _require_admin(user)
+    if len(body.password) < 8:
+        raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
+    import bcrypt
+    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    ok, err = shared_db.create_user(
+        body.email.strip().lower(), hashed, body.full_name.strip(), body.role
+    )
+    if not ok:
+        raise HTTPException(status_code=409, detail=err)
+    return {"status": "created"}
+
+
 # ── Password Reset Endpoints ───────────────────────────────────────────────────
 
 def _send_password_reset_email(email: str, reset_link: str) -> bool:
@@ -535,13 +558,13 @@ def _send_password_reset_email(email: str, reset_link: str) -> bool:
 
     try:
         body = (
-            f"You have requested to reset your Servalab password.\n\n"
+            f"You have requested to reset your QC Central password.\n\n"
             f"Please click on the following link to reset your password: {reset_link}\n\n"
             f"This link is valid for 1 hour.\n\n"
             f"If you did not request a password reset, please ignore this email."
         )
         msg = MIMEText(body)
-        msg["Subject"] = "[Servalab] Password Reset Request"
+        msg["Subject"] = "[QC Central] Password Reset Request"
         msg["From"] = smtp_user
         msg["To"] = email
 
@@ -576,13 +599,21 @@ async def request_password_reset(body: RequestPasswordResetBody, request: Reques
     frontend_url = str(request.url).replace(request.url.path, "")
     reset_link = f"{frontend_url}/reset-password?token={token}"
 
+    smtp_configured = all([
+        os.environ.get("SMTP_HOST"),
+        os.environ.get("SMTP_USER"),
+        os.environ.get("SMTP_PASS"),
+    ])
+    if not smtp_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Email is not configured on this server. Contact your administrator to set up SMTP.",
+        )
     if _send_password_reset_email(user["email"], reset_link):
         return {"status": "ok"}
     else:
-        # In a production system, you might log this error or send an admin notification
-        # But to the user, we still indicate success for security reasons.
         print(f"Failed to send password reset email to {user['email']}.")
-        return {"status": "ok"}
+        raise HTTPException(status_code=503, detail="Failed to send reset email. Check SMTP settings.")
 
 
 @router.post("/auth/reset-password")
@@ -624,6 +655,30 @@ def toggle_active(user_id: int, body: ToggleActiveBody, user: dict = Depends(get
     _require_db()
     _require_admin(user)
     shared_db.toggle_user_active(user_id, 1 if body.is_active else 0)
+    return {"status": "ok"}
+
+
+@router.delete("/users/{user_id}", status_code=204)
+def delete_user(user_id: int, user: dict = Depends(get_current_user)):
+    _require_db()
+    _require_admin(user)
+    if user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    shared_db.delete_user(user_id)
+
+
+class ChangePasswordBody(BaseModel):
+    password: str
+
+
+@router.patch("/users/{user_id}/password")
+def change_user_password(user_id: int, body: ChangePasswordBody, user: dict = Depends(get_current_user)):
+    _require_db()
+    _require_admin(user)
+    if len(body.password) < 8:
+        raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
+    new_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
+    shared_db.update_user_password(user_id, new_hash)
     return {"status": "ok"}
 
 

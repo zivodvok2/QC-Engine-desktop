@@ -103,7 +103,7 @@ function LandingPage() {
           <div className="w-9 h-9 bg-accent rounded-lg flex items-center justify-center">
             <span className="font-display font-extrabold text-bg text-sm">SL</span>
           </div>
-          <h1 className="font-display font-extrabold text-4xl text-tx tracking-tight">Servalab</h1>
+          <h1 className="font-display font-extrabold text-4xl text-tx tracking-tight">QC Central</h1>
         </div>
         <p className="text-muted text-lg">Survey Quality Control Engine</p>
       </div>

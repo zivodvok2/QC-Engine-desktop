@@ -2,7 +2,10 @@ import base64
 import io
 import os
 import secrets
+import smtplib
 from datetime import datetime, timedelta, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from typing import Optional, Union
 
 import bcrypt
@@ -69,6 +72,37 @@ class RegisterRequest(BaseModel):
 router = APIRouter()
 
 
+def _send_otp_email(to_email: str, code: str) -> bool:
+    smtp_host = os.environ.get("SMTP_HOST", "")
+    smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+    smtp_user = os.environ.get("SMTP_USER", "")
+    smtp_pass = os.environ.get("SMTP_PASS", "")
+    if not all([smtp_host, smtp_user, smtp_pass]):
+        return False
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = "Your QC Central verification code"
+    msg["From"] = smtp_user
+    msg["To"] = to_email
+    msg.attach(MIMEText(
+        f"Your QC Central verification code is: {code}\n\nThis code expires in {OTP_EXPIRE_MINUTES} minutes.",
+        "plain",
+    ))
+    msg.attach(MIMEText(
+        f"<p>Your QC Central verification code is:</p>"
+        f"<p style='font-size:24px;font-weight:bold;letter-spacing:4px'>{code}</p>"
+        f"<p>This code expires in {OTP_EXPIRE_MINUTES} minutes.</p>",
+        "html",
+    ))
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port) as s:
+            s.starttls()
+            s.login(smtp_user, smtp_pass)
+            s.sendmail(smtp_user, to_email, msg.as_string())
+        return True
+    except Exception:
+        return False
+
+
 def _verify_password(password: str, hashed: str) -> bool:
     try:
         return bcrypt.checkpw(password.encode(), hashed.encode())
@@ -121,16 +155,14 @@ def login(req: LoginRequest):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     if user.get("totp_enabled"):
-        if user.get("totp_secret"):
-            # Google Authenticator TOTP — no code to generate, user reads it from their app
-            return OtpChallenge(user_id=user["id"], is_totp=True)
-        # Legacy demo email-style OTP
+        # Always use email OTP — TOTP/Google Authenticator is no longer used at login
         code = f"{secrets.randbelow(1_000_000):06d}"
         otp_hash = bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode()
         expires_at = (datetime.now(tz=timezone.utc) + timedelta(minutes=OTP_EXPIRE_MINUTES)).isoformat()
         shared_db.set_user_otp(user["id"], otp_hash, expires_at)
-        # demo_otp is returned directly because this is a demo deployment with no email server
-        return OtpChallenge(user_id=user["id"], demo_otp=code)
+        email_sent = _send_otp_email(user["email"], code)
+        demo = "" if email_sent else code
+        return OtpChallenge(user_id=user["id"], demo_otp=demo)
 
     token = _make_token(user["id"])
     return LoginResponse(token=token, user=_user_out(user))
@@ -144,15 +176,6 @@ def verify_otp(req: VerifyOtpRequest):
     if not user:
         raise HTTPException(status_code=401, detail="No pending verification for this user")
 
-    # Google Authenticator TOTP path
-    if user.get("totp_secret"):
-        totp = pyotp.TOTP(user["totp_secret"])
-        if not totp.verify(req.code.strip(), valid_window=1):
-            raise HTTPException(status_code=401, detail="Invalid authenticator code")
-        token = _make_token(user["id"])
-        return LoginResponse(token=token, user=_user_out(user))
-
-    # Legacy demo OTP path
     if not user.get("otp_code"):
         raise HTTPException(status_code=401, detail="No pending verification for this user")
     expires_at = user.get("otp_expires_at")
@@ -186,7 +209,7 @@ def setup_totp(user: dict = Depends(get_current_user)):
     secret = pyotp.random_base32()
     totp = pyotp.TOTP(secret)
     label = user["email"]
-    uri = totp.provisioning_uri(name=label, issuer_name="Servalab")
+    uri = totp.provisioning_uri(name=label, issuer_name="QC Central")
 
     # Generate QR code as base64 PNG
     img = qrcode.make(uri)

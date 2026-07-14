@@ -319,12 +319,12 @@ export function SettingsPanel({ onClose }: Props) {
               <span className="font-display font-extrabold text-bg text-xs">SL</span>
             </div>
             <div>
-              <p className="text-sm font-display font-bold text-tx">Servalab</p>
+              <p className="text-sm font-display font-bold text-tx">QC Central</p>
               <p className="text-[10px] text-muted">v{APP_VERSION}</p>
             </div>
           </div>
           <p className="text-xs text-muted leading-relaxed">
-            Servalab is a survey quality control engine built for CATI research teams.
+            QC Central is a survey quality control engine built for CATI research teams.
             It helps field managers detect data quality issues — including missing values,
             straightlining, interviewer fraud, logic violations, and more — before data
             is signed off for analysis.
@@ -346,7 +346,7 @@ export function SettingsPanel({ onClose }: Props) {
             Send a message
           </a>
           <a
-            href="mailto:zivoo.ouma@outlook.com?subject=Servalab Feedback"
+            href="mailto:zivoo.ouma@outlook.com?subject=QC Central Feedback"
             className="w-full flex items-center gap-2 btn-ghost text-sm justify-center"
           >
             <MessageSquare size={14} />

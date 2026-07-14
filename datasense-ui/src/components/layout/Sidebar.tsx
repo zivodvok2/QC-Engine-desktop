@@ -82,7 +82,7 @@ export function Sidebar() {
           <span className="font-display font-extrabold text-white text-xs tracking-wide">SL</span>
         </div>
         <div className="flex-1">
-          <div className="font-display font-bold text-sm text-white leading-tight tracking-wide">Servalab</div>
+          <div className="font-display font-bold text-sm text-white leading-tight tracking-wide">QC Central</div>
           <div className="text-[10px] text-white/50 leading-none mt-0.5 tracking-widest uppercase">QC Engine</div>
         </div>
         {!healthLoading && (
@@ -366,7 +366,7 @@ export function Sidebar() {
           </button>
           {aboutOpen && (
             <p className="text-xs text-muted leading-relaxed pt-1">
-              Servalab is a survey QC engine for CATI research teams — detecting missing values,
+              QC Central is a survey QC engine for CATI research teams — detecting missing values,
               straightlining, interviewer fraud, logic violations, and more before sign-off.
             </p>
           )}
@@ -383,7 +383,7 @@ export function Sidebar() {
             Contact developer
           </a>
           <a
-            href="mailto:zivoo.ouma@outlook.com?subject=Servalab Feedback"
+            href="mailto:zivoo.ouma@outlook.com?subject=QC Central Feedback"
             className="flex items-center gap-2 text-xs text-muted hover:text-tx transition-colors"
           >
             <Mail size={11} className="text-accent shrink-0" />

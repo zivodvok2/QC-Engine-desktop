@@ -4,6 +4,7 @@ import { UserPlus, Loader2, Trash2, UserCheck, UserX, Plus, Search, Upload, Lock
 import { useAppStore } from '../../../store/appStore'
 import {
   getDashboardUsers, createDashboardUser, updateUserRole, toggleUserActive,
+  deleteUser, changeUserPassword,
   createProjectFull, updateProject, getProjectAssignees, assignUser, removeAssignee,
   deleteUpload, getAllUploads, getDashboardSummary,
   getSupervisors, createSupervisor, deleteSupervisor,
@@ -49,6 +50,19 @@ export function AdminTab({ projectId }: Props) {
   const toggleActiveMut = useMutation({
     mutationFn: ({ userId, active }: { userId: number; active: boolean }) => toggleUserActive(userId, active, token),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['dash-users'] }),
+  })
+
+  const deleteUserMut = useMutation({
+    mutationFn: (userId: number) => deleteUser(userId, token),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['dash-users'] }),
+  })
+
+  const [changePwUserId, setChangePwUserId] = useState<number | null>(null)
+  const [newPw, setNewPw] = useState('')
+  const changePwMut = useMutation({
+    mutationFn: ({ userId, password }: { userId: number; password: string }) =>
+      changeUserPassword(userId, password, token),
+    onSuccess: () => { setChangePwUserId(null); setNewPw('') },
   })
 
   // ── Projects ─────────────────────────────────────────────────────────────────
@@ -317,33 +331,74 @@ export function AdminTab({ projectId }: Props) {
                   </thead>
                   <tbody>
                     {users.map((u: DashboardUser) => (
-                      <tr key={u.id} className="border-b border-line/30 hover:bg-surface2/50">
-                        <td className="py-1.5 pr-3 text-tx">{u.full_name}</td>
-                        <td className="py-1.5 pr-3 text-muted">{u.email}</td>
-                        <td className="py-1.5 pr-3">
-                          <select
-                            defaultValue={u.role}
-                            onChange={e => updateRoleMut.mutate({ userId: u.id, role: e.target.value })}
-                            className="bg-surface border border-line rounded px-2 py-0.5 text-xs text-tx"
-                          >
-                            {ROLES.map(r => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
-                          </select>
-                        </td>
-                        <td className="py-1.5 pr-3">
-                          {u.is_active
-                            ? <span className="text-accent text-xs">Active</span>
-                            : <span className="text-critical text-xs">Inactive</span>}
-                        </td>
-                        <td className="py-1.5">
-                          <button
-                            onClick={() => toggleActiveMut.mutate({ userId: u.id, active: !u.is_active })}
-                            className="p-1 text-muted hover:text-accent transition-colors"
-                            title={u.is_active ? 'Deactivate' : 'Activate'}
-                          >
-                            {u.is_active ? <UserX size={13} /> : <UserCheck size={13} />}
-                          </button>
-                        </td>
-                      </tr>
+                      <React.Fragment key={u.id}>
+                        <tr className="border-b border-line/30 hover:bg-surface2/50">
+                          <td className="py-1.5 pr-3 text-tx">{u.full_name}</td>
+                          <td className="py-1.5 pr-3 text-muted">{u.email}</td>
+                          <td className="py-1.5 pr-3">
+                            <select
+                              defaultValue={u.role}
+                              onChange={e => updateRoleMut.mutate({ userId: u.id, role: e.target.value })}
+                              className="bg-surface border border-line rounded px-2 py-0.5 text-xs text-tx"
+                            >
+                              {ROLES.map(r => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
+                            </select>
+                          </td>
+                          <td className="py-1.5 pr-3">
+                            {u.is_active
+                              ? <span className="text-accent text-xs">Active</span>
+                              : <span className="text-critical text-xs">Inactive</span>}
+                          </td>
+                          <td className="py-1.5 flex items-center gap-1">
+                            <button
+                              onClick={() => toggleActiveMut.mutate({ userId: u.id, active: !u.is_active })}
+                              className="p-1 text-muted hover:text-accent transition-colors"
+                              title={u.is_active ? 'Deactivate' : 'Activate'}
+                            >
+                              {u.is_active ? <UserX size={13} /> : <UserCheck size={13} />}
+                            </button>
+                            <button
+                              onClick={() => { setChangePwUserId(changePwUserId === u.id ? null : u.id); setNewPw('') }}
+                              className="p-1 text-muted hover:text-accent transition-colors"
+                              title="Change password"
+                            >
+                              <Lock size={13} />
+                            </button>
+                            <button
+                              onClick={() => { if (confirm(`Delete ${u.full_name}?`)) deleteUserMut.mutate(u.id) }}
+                              className="p-1 text-muted hover:text-critical transition-colors"
+                              title="Delete user"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                        {changePwUserId === u.id && (
+                          <tr className="bg-surface2/40">
+                            <td colSpan={5} className="py-2 px-2">
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="password"
+                                  value={newPw}
+                                  onChange={e => setNewPw(e.target.value)}
+                                  placeholder="New password (min 8 chars)"
+                                  className="bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-56"
+                                  autoFocus
+                                />
+                                <button
+                                  onClick={() => changePwMut.mutate({ userId: u.id, password: newPw })}
+                                  disabled={newPw.length < 8 || changePwMut.isPending}
+                                  className="btn-primary text-xs px-2 py-1"
+                                >
+                                  {changePwMut.isPending ? <Loader2 size={12} className="animate-spin" /> : 'Save'}
+                                </button>
+                                <button onClick={() => { setChangePwUserId(null); setNewPw('') }} className="text-xs text-muted underline">Cancel</button>
+                                {changePwMut.isError && <span className="text-xs text-critical">{String(changePwMut.error)}</span>}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     ))}
                   </tbody>
                 </table>

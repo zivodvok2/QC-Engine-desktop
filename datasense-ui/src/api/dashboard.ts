@@ -369,6 +369,14 @@ export async function updateUserRole(userId: number, role: string, token: string
   })
 }
 
+export async function deleteUser(userId: number, token: string): Promise<void> {
+  await client.delete(`/api/dashboard/users/${userId}`, { headers: authHeader(token) })
+}
+
+export async function changeUserPassword(userId: number, password: string, token: string): Promise<void> {
+  await client.patch(`/api/dashboard/users/${userId}/password`, { password }, { headers: authHeader(token) })
+}
+
 export async function toggleUserActive(userId: number, is_active: boolean, token: string): Promise<void> {
   await client.patch(`/api/dashboard/users/${userId}/active`, { is_active }, {
     headers: authHeader(token),

@@ -174,6 +174,24 @@ def get_all_users() -> list:
     return [dict(r) for r in rows]
 
 
+def create_user(email: str, password_hash: str, full_name: str, role: str) -> tuple[bool, str]:
+    try:
+        conn = get_conn()
+        existing = conn.execute("SELECT id FROM users WHERE email=%s", (email,)).fetchone()
+        if existing:
+            conn.close()
+            return False, "A user with that email already exists."
+        conn.execute(
+            "INSERT INTO users (email, password_hash, full_name, role, is_active) VALUES (%s,%s,%s,%s,1)",
+            (email, password_hash, full_name, role),
+        )
+        conn.commit()
+        conn.close()
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
 def set_user_otp(user_id: int, otp_hash: str, expires_at_iso: str):
     conn = get_conn()
     conn.execute(
@@ -214,6 +232,13 @@ def clear_totp_secret(user_id: int):
         "UPDATE users SET totp_secret=NULL, totp_enabled=0 WHERE id=%s",
         (user_id,),
     )
+    conn.commit()
+    conn.close()
+
+
+def delete_user(user_id: int):
+    conn = get_conn()
+    conn.execute("DELETE FROM users WHERE id=%s", (user_id,))
     conn.commit()
     conn.close()
 
