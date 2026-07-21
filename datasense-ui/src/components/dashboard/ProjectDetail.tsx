@@ -15,7 +15,7 @@ import { CombinedReportTab } from './tabs/CombinedReportTab'
 
 type SubTab = 'data' | 'quality' | 'backcheck' | 'listenin' | 'performance' | 'timing' | 'cancelled' | 'combined' | 'admin'
 
-export const ADMIN_ROLES = new Set(['qc_executive', 'operations_manager'])
+export const ADMIN_ROLES = new Set(['admin'])
 
 interface Props { id: number }
 

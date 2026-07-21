@@ -33,8 +33,8 @@ router = APIRouter(prefix="/dashboard")
 
 # ── Role constants ─────────────────────────────────────────────────────────────
 
-ADMIN_ROLES = {"qc_executive", "operations_manager"}
-UPLOAD_ROLES = {"qc_executive", "operations_manager", "qc_officer"}
+ADMIN_ROLES = {"admin"}
+UPLOAD_ROLES = {"admin", "qc_executive", "operations_manager", "qc_officer"}
 
 # ── Backcheck column map (from dashboard/config.py) ────────────────────────────
 

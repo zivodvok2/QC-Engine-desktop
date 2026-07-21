@@ -33,7 +33,7 @@ const TooltipStyle = {
   labelStyle: { color: C.muted },
 }
 
-const ADMIN_ROLES = new Set(['qc_executive', 'operations_manager'])
+const ADMIN_ROLES = new Set(['admin'])
 
 function riskColor(rate: number) {
   if (rate >= 15) return C.red

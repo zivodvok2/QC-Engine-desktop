@@ -13,7 +13,7 @@ import {
   type Supervisor, type Interviewer,
 } from '../../../api/dashboard'
 
-const ROLES = ['qc_executive', 'operations_manager', 'qc_officer', 'project_manager', 'researcher', 'management', 'other']
+const ROLES = ['admin', 'qc_executive', 'operations_manager', 'qc_officer', 'project_manager', 'researcher', 'management', 'other']
 
 type AdminSection = 'users' | 'projects' | 'assignments' | 'uploads' | 'supervisors' | 'interviewers'
 
