@@ -170,9 +170,8 @@ export function LoginPage() {
                   A 6-digit verification code has been sent to your email address.
                 </p>
                 {demoOtp && (
-                  <p className="mt-2 text-sm text-accent bg-accent/10 border border-accent/30 rounded-lg px-3 py-2">
-                    Email could not be sent. Your verification code is:{' '}
-                    <span className="font-mono font-bold text-base tracking-widest">{demoOtp}</span>
+                  <p className="mt-2 text-sm text-red-500 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    Email delivery failed. Please contact your administrator.
                   </p>
                 )}
               </div>

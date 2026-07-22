@@ -99,7 +99,9 @@ def _send_otp_email(to_email: str, code: str) -> bool:
             s.login(smtp_user, smtp_pass)
             s.sendmail(smtp_user, to_email, msg.as_string())
         return True
-    except Exception:
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error("SMTP error: %s", e)
         return False
 
 
