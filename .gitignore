@@ -44,8 +44,7 @@ ARCHITECTURE_PROMPT.md
 # Patch files
 *.patch
 
-# Frontend build artifacts — run `npm run build` to regenerate
-datasense-ui/dist/
+# datasense-ui/dist/ — committed so Windows server doesn't need Node.js
 
 # Environment files — copy .env.example files and fill in values
 .env.local

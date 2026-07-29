@@ -91,7 +91,7 @@ export function TimingTab({ projectId, loiMin = 0 }: Props) {
     { key: 'date_to', label: 'Date to', type: 'date' },
   ]
 
-  const durations = (filtered as TimingRecord[]).map(r => r.duration_minutes).filter((d): d is number => d !== null)
+  const durations = (filtered as unknown as TimingRecord[]).map(r => r.duration_minutes).filter((d): d is number => d !== null)
   const avg = durations.length > 0 ? durations.reduce((a, b) => a + b, 0) / durations.length : 0
   const sorted = [...durations].sort((a, b) => a - b)
   const median = sorted.length > 0 ? sorted[Math.floor(sorted.length / 2)] : 0
@@ -99,7 +99,7 @@ export function TimingTab({ projectId, loiMin = 0 }: Props) {
 
   // Per-interviewer average duration
   const byInterviewer: Record<string, number[]> = {}
-  ;(filtered as TimingRecord[]).forEach(r => {
+  ;(filtered as unknown as TimingRecord[]).forEach(r => {
     if (r.interviewer_id && r.duration_minutes !== null) {
       if (!byInterviewer[r.interviewer_id]) byInterviewer[r.interviewer_id] = []
       byInterviewer[r.interviewer_id].push(r.duration_minutes!)
@@ -113,7 +113,7 @@ export function TimingTab({ projectId, loiMin = 0 }: Props) {
   const bottom5 = interviewerAvg.slice(-5).reverse()
 
   // Duration over time chart
-  const timeChartData = (filtered as TimingRecord[])
+  const timeChartData = (filtered as unknown as TimingRecord[])
     .filter(r => r.interview_date && r.duration_minutes !== null)
     .sort((a, b) => (a.interview_date ?? '').localeCompare(b.interview_date ?? ''))
     .slice(0, 300)
@@ -316,7 +316,7 @@ export function TimingTab({ projectId, loiMin = 0 }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {(filtered as TimingRecord[]).map(r => (
+                  {(filtered as unknown as TimingRecord[]).map(r => (
                     <tr key={r.id} className="border-b border-line/30 hover:bg-surface2/50">
                       <td className="py-1 pr-3 font-mono text-muted">{r.instance_id ?? '—'}</td>
                       <td className="py-1 pr-3 text-tx">{r.interviewer_id ?? '—'}</td>
