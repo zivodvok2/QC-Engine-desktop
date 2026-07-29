@@ -6,6 +6,8 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 import shared_db
 from routers import auth, dashboard, projects
@@ -48,3 +50,18 @@ async def health():
     except Exception:
         version = "unknown"
     return {"status": "ok", "version": version}
+
+
+# Serve the React frontend (datasense-ui/dist) at the root.
+# This makes http://10.x.x.x:8000 open the app directly — no separate
+# dev server or VITE_DASHBOARD_API_URL config needed on LAN.
+_dist = Path(__file__).parent / "datasense-ui" / "dist"
+if _dist.exists():
+    app.mount("/assets", StaticFiles(directory=str(_dist / "assets")), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        file = _dist / full_path
+        if file.exists() and file.is_file():
+            return FileResponse(str(file))
+        return FileResponse(str(_dist / "index.html"))

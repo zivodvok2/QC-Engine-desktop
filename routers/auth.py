@@ -94,14 +94,18 @@ def _send_otp_email(to_email: str, code: str) -> bool:
         "html",
     ))
     try:
-        with smtplib.SMTP(smtp_host, smtp_port) as s:
-            s.starttls()
-            s.login(smtp_user, smtp_pass)
-            s.sendmail(smtp_user, to_email, msg.as_string())
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as s:
+                s.login(smtp_user, smtp_pass)
+                s.sendmail(smtp_user, to_email, msg.as_string())
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as s:
+                s.starttls()
+                s.login(smtp_user, smtp_pass)
+                s.sendmail(smtp_user, to_email, msg.as_string())
         return True
     except Exception as e:
-        import logging
-        logging.getLogger(__name__).error("SMTP error: %s", e)
+        logging.getLogger(__name__).error("SMTP error host=%s port=%s: %s", smtp_host, smtp_port, e)
         return False
 
 

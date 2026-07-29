@@ -10,7 +10,7 @@ import shared_db
 from routers.auth import get_current_user
 
 # Roles that may save results and create projects
-_SAVE_ROLES = {"qc_executive", "operations_manager", "qc_officer", "project_manager", "researcher"}
+_SAVE_ROLES = {"admin", "qc_executive", "operations_manager", "qc_officer", "project_manager", "researcher"}
 
 router = APIRouter()
 
