@@ -51,3 +51,4 @@ datasense-ui/dist/
 .env.local
 datasense-ui/.env.production
 datasense-ui/.env.local
+node_modules/
