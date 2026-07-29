@@ -1,15 +1,93 @@
+import os
+import re
 import uuid
 from datetime import datetime
 from config import DATABASE_URL
 
-import psycopg2
-import psycopg2.errors
-import psycopg2.extras
+_USE_SQLITE = not bool(DATABASE_URL)
+_SQLITE_PATH = os.environ.get("SQLITE_PATH", "qc_dashboard.db")
 
 
-class _Conn:
-    """Wraps a psycopg2 connection to mimic SQLite's conn.execute() API."""
+# ── SQLite adapter ─────────────────────────────────────────────────────────
 
+def _pg_to_sqlite(sql: str) -> str:
+    sql = sql.replace("%s", "?")
+    sql = re.sub(r"::\w+", "", sql)
+    sql = sql.replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+    sql = re.sub(r"\s+RETURNING\s+\w+", "", sql, flags=re.IGNORECASE)
+    if "ON CONFLICT DO NOTHING" in sql:
+        sql = sql.replace(" ON CONFLICT DO NOTHING", "")
+        sql = re.sub(r"\bINSERT\s+INTO\b", "INSERT OR IGNORE INTO", sql, count=1, flags=re.IGNORECASE)
+    sql = sql.replace("NOW()", "CURRENT_TIMESTAMP")
+    sql = sql.replace("BOOLEAN DEFAULT FALSE", "INTEGER DEFAULT 0")
+    sql = sql.replace("BOOLEAN DEFAULT TRUE", "INTEGER DEFAULT 1")
+    return sql
+
+
+class _SQLiteCursor:
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self._lastrowid = lastrowid
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        if row is None:
+            return {"id": self._lastrowid} if self._lastrowid else None
+        return dict(row)
+
+    def fetchall(self):
+        return [dict(r) for r in self._cur.fetchall()]
+
+
+_sqlite_connection = None
+
+
+def _get_sqlite():
+    global _sqlite_connection
+    if _sqlite_connection is None:
+        import sqlite3
+        _sqlite_connection = sqlite3.connect(_SQLITE_PATH, check_same_thread=False)
+        _sqlite_connection.row_factory = sqlite3.Row
+        _sqlite_connection.execute("PRAGMA journal_mode=WAL")
+    return _sqlite_connection
+
+
+class _SQLiteConn:
+    def __init__(self):
+        self._conn = _get_sqlite()
+
+    def execute(self, sql: str, params=None):
+        adapted = _pg_to_sqlite(sql)
+        is_insert = adapted.strip().upper().startswith("INSERT")
+        if params and "= ANY(?)" in adapted:
+            new_params = list(params)
+            for i, p in enumerate(new_params):
+                if isinstance(p, (list, tuple)):
+                    placeholders = ",".join(["?"] * len(p))
+                    adapted = adapted.replace("= ANY(?)", f"IN ({placeholders})", 1)
+                    new_params = new_params[:i] + list(p) + new_params[i + 1:]
+                    break
+            params = tuple(new_params)
+        cur = self._conn.cursor()
+        cur.execute(adapted, params or ())
+        return _SQLiteCursor(cur, cur.lastrowid if is_insert else None)
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        pass  # reuse global connection
+
+
+# ── PostgreSQL adapter ─────────────────────────────────────────────────────
+
+if not _USE_SQLITE:
+    import psycopg2
+    import psycopg2.errors
+    import psycopg2.extras
+
+
+class _PGConn:
     def __init__(self, dsn: str):
         self._conn = psycopg2.connect(dsn)
 
@@ -25,19 +103,28 @@ class _Conn:
         self._conn.close()
 
 
-def get_conn() -> _Conn:
-    return _Conn(DATABASE_URL)
+def get_conn():
+    if _USE_SQLITE:
+        return _SQLiteConn()
+    return _PGConn(DATABASE_URL)
 
 
-def _safe_add_column(conn: _Conn, table: str, column: str, col_type: str):
-    """Add column to table only if it doesn't already exist."""
-    try:
-        conn.execute(
-            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {col_type}"
-        )
-        conn.commit()
-    except Exception:
-        pass
+def _safe_add_column(conn, table: str, column: str, col_type: str):
+    if _USE_SQLITE:
+        existing = {row[1] for row in conn._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in existing:
+            try:
+                sql = _pg_to_sqlite(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+                conn._conn.execute(sql)
+                conn._conn.commit()
+            except Exception:
+                pass
+    else:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {col_type}")
+            conn.commit()
+        except Exception:
+            pass
 
 
 def init_db():
@@ -272,16 +359,33 @@ def init_db():
     _safe_add_column(conn, "users", "otp_code", "TEXT")
     _safe_add_column(conn, "users", "otp_expires", "TEXT")
 
-    # Seed a default admin if no users exist
+    import bcrypt as _bcrypt
     row = conn.execute("SELECT COUNT(*) as cnt FROM users").fetchone()
     if (row["cnt"] or 0) == 0:
-        import bcrypt
-        pw = bcrypt.hashpw(b"admin1234", bcrypt.gensalt()).decode()
+        pw = _bcrypt.hashpw(b"admin1234", _bcrypt.gensalt()).decode()
         conn.execute(
             "INSERT INTO users (email, password_hash, full_name, role) VALUES (%s,%s,%s,%s)",
             ("admin@example.com", pw, "System Admin", "qc_executive"),
         )
         conn.commit()
+    else:
+        # Ensure admin@example.com always exists with qc_executive role
+        existing_admin = conn.execute(
+            "SELECT id, role FROM users WHERE email=%s", ("admin@example.com",)
+        ).fetchone()
+        if not existing_admin:
+            pw = _bcrypt.hashpw(b"admin1234", _bcrypt.gensalt()).decode()
+            conn.execute(
+                "INSERT INTO users (email, password_hash, full_name, role) VALUES (%s,%s,%s,%s)",
+                ("admin@example.com", pw, "System Admin", "qc_executive"),
+            )
+            conn.commit()
+        elif existing_admin.get("role") != "qc_executive":
+            conn.execute(
+                "UPDATE users SET role=%s WHERE email=%s",
+                ("qc_executive", "admin@example.com"),
+            )
+            conn.commit()
 
     conn.close()
 
@@ -318,8 +422,6 @@ def create_user(email, password_hash, full_name, role, created_by=None):
         )
         conn.commit()
         return True, None
-    except psycopg2.errors.UniqueViolation:
-        return False, "Email already registered."
     except Exception:
         return False, "Email already registered."
     finally:

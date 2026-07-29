@@ -36,21 +36,28 @@ def _send_otp_email(to_email: str, otp: str) -> bool:
     smtp_port = int(os.environ.get("SMTP_PORT", "587"))
     if not smtp_host or not smtp_user:
         return False
+    import sys
+    msg = MIMEText(
+        f"Your QC Dashboard verification code is: {otp}\n\n"
+        f"This code expires in 10 minutes.\n"
+        f"If you did not request this, ignore this email."
+    )
+    msg["Subject"] = "[QC Dashboard] Your sign-in verification code"
+    msg["From"] = smtp_user
+    msg["To"] = to_email
     try:
-        msg = MIMEText(
-            f"Your Servallab verification code is: {otp}\n\n"
-            f"This code expires in 10 minutes.\n"
-            f"If you did not request this, ignore this email."
-        )
-        msg["Subject"] = "[Servallab] Your sign-in verification code"
-        msg["From"] = smtp_user
-        msg["To"] = to_email
-        with smtplib.SMTP(smtp_host, smtp_port) as s:
-            s.starttls()
-            s.login(smtp_user, smtp_pass)
-            s.send_message(msg)
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as s:
+                s.login(smtp_user, smtp_pass)
+                s.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as s:
+                s.starttls()
+                s.login(smtp_user, smtp_pass)
+                s.send_message(msg)
         return True
-    except Exception:
+    except Exception as e:
+        print(f"[SMTP ERROR] host={smtp_host} port={smtp_port} error={e}", file=sys.stderr)
         return False
 
 
@@ -224,6 +231,16 @@ def show_login_page():
                     f'border-radius:6px;padding:0.6rem 0.8rem;font-size:0.82rem;color:{SL_ACCENT};'
                     f'font-family:DM Mono,monospace;margin-bottom:0.75rem;">'
                     f'{hint_text}</div>',
+                    unsafe_allow_html=True,
+                )
+                dev_otp = st.session_state.get("dev_otp")
+                if dev_otp:
+                    st.markdown(
+                        f'<div style="background:rgba(240,192,74,0.12);border:1px solid rgba(240,192,74,0.4);'
+                        f'border-radius:6px;padding:0.6rem 0.8rem;font-size:0.82rem;color:#f0c04a;'
+                        f'font-family:DM Mono,monospace;margin-bottom:0.75rem;">'
+                        f'&#9888; SMTP not configured &mdash; your code: '
+                        f'<strong style="font-size:1.1rem;letter-spacing:3px;">{dev_otp}</strong></div>',
                     unsafe_allow_html=True,
                 )
                 with st.form("otp_form"):
