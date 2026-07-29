@@ -593,7 +593,7 @@ async def request_password_reset(body: RequestPasswordResetBody, request: Reques
 
     smtp_configured = all([os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER"), os.environ.get("SMTP_PASS")])
     if not smtp_configured:
-        raise HTTPException(status_code=503, detail="Email is not configured on this server.")
+        return {"status": "ok", "demo_code": code}
 
     email_sent = _send_password_reset_email(user["email"], code)
     demo = "" if email_sent else code
