@@ -365,11 +365,11 @@ def init_db():
         pw = _bcrypt.hashpw(b"admin1234", _bcrypt.gensalt()).decode()
         conn.execute(
             "INSERT INTO users (email, password_hash, full_name, role) VALUES (%s,%s,%s,%s)",
-            ("admin@example.com", pw, "System Admin", "qc_executive"),
+            ("admin@example.com", pw, "System Admin", "admin"),
         )
         conn.commit()
     else:
-        # Ensure admin@example.com always exists with qc_executive role
+        # Migration: fix existing databases where the default admin was seeded with the wrong role.
         existing_admin = conn.execute(
             "SELECT id, role FROM users WHERE email=%s", ("admin@example.com",)
         ).fetchone()
@@ -377,13 +377,13 @@ def init_db():
             pw = _bcrypt.hashpw(b"admin1234", _bcrypt.gensalt()).decode()
             conn.execute(
                 "INSERT INTO users (email, password_hash, full_name, role) VALUES (%s,%s,%s,%s)",
-                ("admin@example.com", pw, "System Admin", "qc_executive"),
+                ("admin@example.com", pw, "System Admin", "admin"),
             )
             conn.commit()
-        elif existing_admin.get("role") != "qc_executive":
+        elif existing_admin.get("role") != "admin":
             conn.execute(
                 "UPDATE users SET role=%s WHERE email=%s",
-                ("qc_executive", "admin@example.com"),
+                ("admin", "admin@example.com"),
             )
             conn.commit()
 
