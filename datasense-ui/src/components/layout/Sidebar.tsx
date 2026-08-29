@@ -82,8 +82,8 @@ export function Sidebar() {
           <span className="font-display font-extrabold text-white text-xs tracking-wide">SL</span>
         </div>
         <div className="flex-1">
-          <div className="font-display font-bold text-sm text-white leading-tight tracking-wide">QC Central</div>
-          <div className="text-[10px] text-white/50 leading-none mt-0.5 tracking-widest uppercase">QC Engine</div>
+          <div className="font-display font-bold text-sm text-white leading-tight tracking-wide">SurveyGuard</div>
+          <div className="text-[10px] text-white/50 leading-none mt-0.5 tracking-widest uppercase">by Servallab</div>
         </div>
         {!healthLoading && (
           <div title={online ? 'Backend online' : 'Backend unreachable'}>

@@ -1043,33 +1043,37 @@ def init_tables():
     _safe_add_column(conn, "upload_log", "is_locked", "INTEGER DEFAULT 0")
     _safe_add_column(conn, "interviewers", "is_blocked", "INTEGER DEFAULT 0")
 
-    # Seed a default admin if no users exist.
+    # Seed a local demo admin outside production. Production requires explicit
+    # bootstrap credentials so a known password is never deployed accidentally.
+    is_production = os.environ.get("APP_ENV", "development").lower() == "production"
+    bootstrap_email = os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "" if is_production else "admin@example.com")
+    bootstrap_password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD", "" if is_production else "admin1234")
     row = conn.execute("SELECT COUNT(*) as cnt FROM users").fetchone()
-    if (row["cnt"] or 0) == 0:
+    if (row["cnt"] or 0) == 0 and bootstrap_email and bootstrap_password:
         import bcrypt
-        pw = bcrypt.hashpw(b"admin1234", bcrypt.gensalt()).decode()
+        pw = bcrypt.hashpw(bootstrap_password.encode(), bcrypt.gensalt()).decode()
         conn.execute(
             "INSERT INTO users (email, password_hash, full_name, role) VALUES (%s,%s,%s,%s)",
-            ("admin@example.com", pw, "System Admin", "admin"),
+            (bootstrap_email.lower(), pw, "System Admin", "admin"),
         )
         conn.commit()
-    else:
+    elif bootstrap_email and bootstrap_password:
         # Migration: fix existing databases where the default admin was seeded with the wrong role.
         existing_admin = conn.execute(
-            "SELECT id, role FROM users WHERE email=%s", ("admin@example.com",)
+            "SELECT id, role FROM users WHERE email=%s", (bootstrap_email.lower(),)
         ).fetchone()
         if not existing_admin:
             import bcrypt
-            pw = bcrypt.hashpw(b"admin1234", bcrypt.gensalt()).decode()
+            pw = bcrypt.hashpw(bootstrap_password.encode(), bcrypt.gensalt()).decode()
             conn.execute(
                 "INSERT INTO users (email, password_hash, full_name, role) VALUES (%s,%s,%s,%s)",
-                ("admin@example.com", pw, "System Admin", "admin"),
+                (bootstrap_email.lower(), pw, "System Admin", "admin"),
             )
             conn.commit()
         elif existing_admin.get("role") != "admin":
             conn.execute(
                 "UPDATE users SET role=%s WHERE email=%s",
-                ("admin", "admin@example.com"),
+                ("admin", bootstrap_email.lower()),
             )
             conn.commit()
 

@@ -1,9 +1,8 @@
 import axios from 'axios'
 
-// QC engine client → Servallab Render backend (https://servalab.onrender.com)
-// In dev and prod: always calls Servallab directly (absolute URL, bypasses Vite proxy)
-// Override with VITE_QC_API_URL if needed
-const qcBaseURL = import.meta.env.VITE_QC_API_URL ?? 'https://servalab.onrender.com'
+// Same-origin by default so a clean Docker/API deployment is self-contained.
+// A split Vercel frontend can point to its backend with VITE_QC_API_URL.
+const qcBaseURL = import.meta.env.VITE_QC_API_URL ?? ''
 
 export const qcClient = axios.create({
   baseURL: qcBaseURL,

@@ -8,9 +8,15 @@ export interface OnboardingStep {
 export const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: 'welcome',
-    title: 'Welcome to QC Central',
-    body: 'QC Central is a precision survey quality control tool. Upload a CSV or Excel file to get started — it will automatically detect issues in your data and give you a structured report.',
+    title: 'Welcome to SurveyGuard',
+    body: 'Start with Agentic Audit to review a questionnaire, captured dataset, and completed interview recordings together. Every semantic finding includes evidence and an independent verifier verdict.',
     icon: '👋',
+  },
+  {
+    id: 'agentic_audit',
+    title: 'Run a multimodal audit',
+    body: 'Upload the questionnaire, survey dataset, and recordings. Timestamped JSON, SRT, or VTT transcripts provide a key-free demo; real audio uses the configured transcription provider.',
+    icon: '🎙️',
   },
   {
     id: 'upload',

@@ -30,6 +30,7 @@ export interface ProjectSummary {
 }
 
 export interface QualityRecord {
+  [key: string]: unknown
   id: number
   instance_id: string | null
   interviewer_id: string | null
@@ -50,6 +51,7 @@ export interface QualityRecord {
 }
 
 export interface BackcheckRecord {
+  [key: string]: unknown
   id: number
   bc_instance_id: string | null
   original_instance_id: string | null
@@ -75,6 +77,7 @@ export interface BackcheckRecord {
 }
 
 export interface ListenInRecord {
+  [key: string]: unknown
   id: number
   instance_id: string | null
   interviewer_id: string | null
@@ -571,6 +574,7 @@ export async function uploadCancelled(
 }
 
 export interface PerformanceRecord {
+  [key: string]: unknown
   id: number
   interviewer_id: string | null
   region: string | null
@@ -583,6 +587,7 @@ export interface PerformanceRecord {
 }
 
 export interface TimingRecord {
+  [key: string]: unknown
   id: number
   instance_id: string | null
   interviewer_id: string | null
@@ -592,6 +597,7 @@ export interface TimingRecord {
 }
 
 export interface CancelledRecord {
+  [key: string]: unknown
   id: number
   instance_id: string | null
   interviewer_id: string | null

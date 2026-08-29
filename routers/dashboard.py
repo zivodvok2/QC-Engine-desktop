@@ -8,15 +8,20 @@ import random
 import uuid
 import smtplib
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from typing import Any, Dict, List, Optional
 
 import bcrypt
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
+try:
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import matplotlib.patches as mpatches
+except ImportError:  # Chart/PPT exports remain optional in minimal API installs.
+    matplotlib = None
+    plt = None
+    mpatches = None
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
@@ -587,7 +592,7 @@ async def request_password_reset(body: RequestPasswordResetBody, request: Reques
 
     code = f"{secrets.randbelow(1_000_000):06d}"
     code_hash = bcrypt.hashpw(code.encode(), bcrypt.gensalt()).decode()
-    expires_at = datetime.utcnow() + timedelta(hours=1)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
 
     shared_db.create_password_reset_token(user["id"], code_hash, expires_at.isoformat())
 
@@ -612,7 +617,7 @@ async def reset_password(body: ResetPasswordBody):
     if not record:
         raise HTTPException(status_code=400, detail="Invalid or expired code.")
 
-    if datetime.utcnow() > datetime.fromisoformat(record["expires_at"]):
+    if datetime.now(timezone.utc) > datetime.fromisoformat(record["expires_at"]):
         raise HTTPException(status_code=400, detail="Invalid or expired code.")
 
     if not bcrypt.checkpw(body.code.encode(), record["token_hash"].encode()):

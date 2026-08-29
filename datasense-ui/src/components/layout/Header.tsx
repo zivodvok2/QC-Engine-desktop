@@ -2,7 +2,7 @@ import React from 'react'
 import {
   Settings, ShieldCheck, Braces, TrendingDown, Users,
   Target, GitCompare, LineChart, Table2, SlidersHorizontal, Clapperboard,
-  LogIn, LogOut, LayoutDashboard,
+  LogIn, LogOut, LayoutDashboard, AudioLines,
 } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
 
@@ -12,6 +12,7 @@ const IS_DASHBOARD_DOMAIN = typeof window !== 'undefined' && (
 )
 
 const TABS: { label: string; icon: React.ElementType }[] = [
+  { label: 'Agentic Audit',  icon: AudioLines },
   { label: 'QC Report',      icon: ShieldCheck },
   { label: 'Logic Checks',   icon: Braces },
   { label: 'Straightlining', icon: TrendingDown },
@@ -26,7 +27,7 @@ const TABS: { label: string; icon: React.ElementType }[] = [
 
 interface Props { onSettings: () => void }
 
-const PRE_FILE_TABS = new Set(['Config', 'Demos'])
+const PRE_FILE_TABS = new Set(['Agentic Audit', 'Config', 'Demos'])
 
 export function Header({ onSettings }: Props) {
   const { activeTab, setActiveTab, jobStatus, jobProgress, fileId, authUser, openLogin, logoutUser, dashboardMode, setDashboardMode, setDashboardProject } = useAppStore()

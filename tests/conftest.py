@@ -22,7 +22,7 @@ _tmp_db_fd, _tmp_db_path = tempfile.mkstemp(prefix="qc_test_", suffix=".db")
 os.close(_tmp_db_fd)
 os.environ["DATABASE_URL"] = ""
 os.environ["SQLITE_PATH"] = _tmp_db_path
-os.environ.setdefault("JWT_SECRET", "test-secret-not-for-prod")
+os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-32-bytes")
 # Make sure no real SMTP send is ever attempted from the test suite.
 os.environ["SMTP_HOST"] = ""
 os.environ["SMTP_USER"] = ""

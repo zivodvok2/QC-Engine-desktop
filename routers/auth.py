@@ -17,7 +17,11 @@ from pydantic import BaseModel
 
 import shared_db
 
-SECRET_KEY = os.environ.get("JWT_SECRET", "dev-secret-change-in-prod")
+if os.environ.get("APP_ENV", "development").lower() == "production" and not os.environ.get("JWT_SECRET"):
+    raise RuntimeError("JWT_SECRET must be set when APP_ENV=production")
+# Development can start without setup, but its sessions intentionally expire on
+# process restart. Production always requires a stable secret from the platform.
+SECRET_KEY = os.environ.get("JWT_SECRET") or secrets.token_urlsafe(48)
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_HOURS = 24 * 7
 OTP_EXPIRE_MINUTES = 10
@@ -160,8 +164,8 @@ def login(req: LoginRequest):
     if not user or not _verify_password(req.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
-    # These accounts skip OTP for convenience
-    OTP_BYPASS = {"admin@example.com", "zivoouma@gmail.com"}
+    # The local demo admin skips email OTP only outside production.
+    OTP_BYPASS = {"admin@example.com"} if os.environ.get("APP_ENV", "development").lower() != "production" else set()
     if user.get("email") in OTP_BYPASS:
         token = _make_token(user["id"])
         return LoginResponse(token=token, user=_user_out(user))

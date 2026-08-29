@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   ShieldCheck, Braces, TrendingDown, Users, Target,
   GitCompare, LineChart, Table2, SlidersHorizontal,
-  Clapperboard, X,
+  Clapperboard, X, AudioLines,
 } from 'lucide-react'
 import { Sidebar } from './components/layout/Sidebar'
 import { Header } from './components/layout/Header'
@@ -18,6 +18,7 @@ import { Interviewers } from './components/tabs/Interviewers'
 import { WaveCompare } from './components/tabs/WaveCompare'
 import { Quotas } from './components/tabs/Quotas'
 import { Demos } from './components/tabs/Demos'
+import { AgenticAudit } from './components/tabs/AgenticAudit'
 import { OnboardingTooltip } from './components/onboarding/OnboardingTooltip'
 import { SettingsPanel } from './components/settings/SettingsPanel'
 import { Dashboard } from './components/dashboard/Dashboard'
@@ -49,6 +50,7 @@ function ThemeSync() {
 }
 
 const FEATURE_CARDS = [
+  { icon: AudioLines,        tab: 'Agentic Audit',   desc: 'Cross-check questionnaire rules, captured values, verbatims, and interview recordings.' },
   { icon: ShieldCheck,       tab: 'QC Report',      desc: 'Missing values, range violations, duplicates, and fabrication flags in one report.' },
   { icon: Braces,            tab: 'Logic Checks',   desc: 'Custom IF / THEN rules to catch invalid conditional patterns.' },
   { icon: TrendingDown,      tab: 'Straightlining', desc: 'Flag respondents giving identical answers across rating scale batteries.' },
@@ -93,7 +95,7 @@ function DemosModal() {
 }
 
 function LandingPage() {
-  const { openDemos } = useAppStore()
+  const { openDemos, setActiveTab } = useAppStore()
 
   return (
     <div className="flex flex-col items-center justify-center min-h-full px-6 py-16 space-y-12">
@@ -103,9 +105,9 @@ function LandingPage() {
           <div className="w-9 h-9 bg-accent rounded-lg flex items-center justify-center">
             <span className="font-display font-extrabold text-bg text-sm">SL</span>
           </div>
-          <h1 className="font-display font-extrabold text-4xl text-tx tracking-tight">QC Central</h1>
+          <h1 className="font-display font-extrabold text-4xl text-tx tracking-tight">SurveyGuard</h1>
         </div>
-        <p className="text-muted text-lg">Survey Quality Control Engine</p>
+        <p className="text-muted text-lg">Agentic multimodal QC by Servallab</p>
       </div>
 
       {/* Upload */}
@@ -120,7 +122,7 @@ function LandingPage() {
           {FEATURE_CARDS.map(({ icon: Icon, tab, desc }) => (
             <button
               key={tab}
-              onClick={tab === 'Demos' ? openDemos : undefined}
+              onClick={() => tab === 'Demos' ? openDemos() : setActiveTab(tab)}
               className="card p-4 space-y-2 hover:border-muted transition-colors text-left group"
             >
               <div className="w-8 h-8 bg-surface2 rounded flex items-center justify-center group-hover:bg-accent/10 transition-colors">
@@ -147,6 +149,7 @@ function TabContent() {
   const { activeTab } = useAppStore()
   return (
     <div key={activeTab} className="flex-1 overflow-auto p-6 page-fade">
+      {activeTab === 'Agentic Audit'  && <AgenticAudit />}
       {activeTab === 'QC Report'      && <QCReport />}
       {activeTab === 'Logic Checks'   && <LogicChecks />}
       {activeTab === 'Straightlining' && <Straightlining />}
@@ -180,7 +183,7 @@ function AppShell() {
           <Sidebar />
           <div className="flex-1 flex flex-col overflow-hidden">
             <Header onSettings={openSettings} />
-            {fileId || activeTab === 'Config' ? (
+            {fileId || activeTab === 'Config' || activeTab === 'Agentic Audit' ? (
               <TabContent />
             ) : (
               <main className="flex-1 overflow-auto">

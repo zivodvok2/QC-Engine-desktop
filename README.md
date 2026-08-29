@@ -1,137 +1,158 @@
-# DataSense — QC Automation Engine
+# SurveyGuard by Servallab
 
-A Python + Streamlit quality control system for CATI survey data with interactive charts, AI-powered verbatim scoring, and a modular UI.
+Agentic multimodal quality control for survey research.
 
-## Quick Start
+SurveyGuard reads a questionnaire, converts administration instructions into an auditable rule specification, checks the captured dataset with deterministic code, aligns completed interview recordings to the questionnaire, compares spoken answers with captured values and verbatims, independently verifies candidate issues, and produces a reviewer-ready evidence report.
+
+The transcription engine is a tool, not an agent. It supplies timestamped evidence; the QC and verification components decide what that evidence does and does not prove.
+
+## Why this exists
+
+Survey QC teams currently move between three sources:
+
+1. questionnaire wording, codes, probes, consent, and routing;
+2. the captured CSV/XLSX/SAV dataset; and
+3. completed interview recordings.
+
+A row can pass every database validation and still be wrong. For example, code `1` may mean *increase* while the respondent clearly says production decreased. SurveyGuard joins those evidence streams without automatically accusing or penalising an interviewer.
+
+## What the submitted system does
+
+- Loads CSV, TSV, XLSX, XLS, SAV, and Parquet survey data.
+- Extracts questionnaire rules from TXT, Markdown, JSON, PDF, and DOCX.
+- Transcribes WAV/MP3/M4A/OGG/FLAC/WebM/MP4 through Groq Whisper when configured.
+- Accepts timestamped JSON, SRT, VTT, or TXT transcripts for a fully key-free demo.
+- Preserves supplied speaker labels and uses `unknown` when the transcription provider does not identify a speaker; it never guesses speaker identity.
+- Runs deterministic missing, range, duplicate, logic, duration, straightlining, consent, and pattern checks.
+- Detects audio–data contradictions, verbatim–audio mismatches, missing questions, changed required wording, leading questions, and insufficient probing.
+- Uses a recall-biased detector followed by a stricter independent verifier.
+- Returns `confirmed`, `review`, or `rejected` rather than forcing every signal into pass/fail.
+- Lets a human confirm, reject, or investigate each finding.
+- Exports findings, transcript evidence, and extracted questionnaire rules to Excel.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Questionnaire] --> B[Questionnaire agent]
+    B --> C[Structured rule spec]
+    D[Survey dataset] --> E[Deterministic QC]
+    F[Completed recordings] --> G[Transcription tool]
+    C --> H[Question alignment]
+    G --> H
+    C --> I[Semantic QC detector]
+    D --> I
+    H --> I
+    E --> J[Evidence fusion]
+    I --> J
+    J --> K[Independent verifier]
+    K --> L[Human review queue]
+    L --> M[Excel evidence report]
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for contracts, thresholds, failure handling, and privacy decisions.
+
+## Run the key-free demo
+
+### Docker
 
 ```bash
-pip install -r requirements.txt
-streamlit run app.py
+docker build -t surveyguard .
+docker run --rm -p 8000:8000 surveyguard
 ```
 
-Open http://localhost:8501. Upload a CSV or Excel file from the sidebar to begin.
+Open `http://localhost:8000`. The **Agentic Audit** tab opens by default. Upload:
 
-### With Groq AI (verbatim checks)
+- `demo/questionnaire.txt`
+- `demo/survey.csv`
+- `demo/DEMO001.json`
+
+The demo contains a spoken decrease captured as code `1 = Increase`, a verbatim mismatch, and changed read-exactly wording.
+
+### Local development
 
 ```bash
-# Windows PowerShell
-$env:GROQ_API_KEY="gsk_your_key"; python -m streamlit run app.py
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-api.txt
+pip install pytest
 
-# macOS / Linux
-GROQ_API_KEY=gsk_your_key streamlit run app.py
+cd datasense-ui
+npm ci
+npm run build
+cd ..
+
+uvicorn api:app --host 0.0.0.0 --port 8000
 ```
 
-Get a free key at [console.groq.com](https://console.groq.com). When the server key is pre-configured, users see "✓ Server key active" and can optionally add their own personal key as a fallback if the server limit is reached.
+Copy `.env.example` to `.env` only for local configuration. Do not commit `.env`.
 
-## Features
+## Real recordings
 
-| Tab | What it does |
-|-----|-------------|
-| **QC Report** | Missing values, range outliers, duplicates, logic violations, pattern checks — grouped by severity |
-| **Logic** | Interactive IF/THEN rule builder with multi-condition support and rich operators |
-| **Straightlining** | Detects respondents who gave the same answer across a question battery |
-| **Verbatim** | Groq AI batch-scores open-ended responses for grammar, coherence, relevance, and length quality |
-| **Interviewers** | Duration anomalies, productivity outliers, fabrication detection per interviewer |
-| **EDA** | Interactive Plotly charts (bar, line, scatter, histogram, heatmap, box) with column pickers; cached for performance |
-| **Data** | Filterable, column-selectable data preview |
-| **Config** | Live view of the active QC config and custom logic rules |
+Set `GROQ_API_KEY` on the server or enter a key in the app settings. Real audio is sent to Groq's transcription endpoint. Transcript-only audits stay local and require no model key.
 
-## CLI Usage (no UI)
+## Reproduce the evaluation
 
 ```bash
-python main.py --input data/survey.csv --config config/rules.json --output outputs/
+python -m evaluation.run_eval
 ```
 
-## Project Structure
+The harness evaluates the same 20 synthetic cases against every stage. Current committed result:
 
-```
-├── app.py                      ← Streamlit entry point
-├── main.py                     ← CLI entry point
-├── requirements.txt
-├── config/
-│   ├── rules.json              ← Default QC rules
-│   └── themes.json             ← Dark / Light / Midnight themes
-├── core/
-│   ├── loader.py               ← CSV / XLSX / SAV ingestion
-│   ├── cleaner.py              ← Null normalisation, type coercion
-│   ├── validator.py            ← BaseCheck + CheckResult base classes
-│   ├── rule_engine.py          ← Config-driven check orchestrator
-│   ├── reporter.py             ← Excel / CSV output
-│   └── utils.py                ← Logging, config helpers
-├── checks/
-│   ├── missing_checks.py
-│   ├── range_checks.py
-│   ├── logic_checks.py
-│   ├── pattern_checks.py
-│   ├── advanced_checks.py      ← Straightlining, interviewer, consent, fabrication
-│   └── verbatim_checks.py      ← Groq AI verbatim quality scoring
-├── ui/
-│   ├── sidebar.py              ← Upload, QC settings, all check toggles
-│   ├── settings.py             ← Theme picker, Groq key, version/changelog
-│   ├── onboarding.py           ← First-run guide
-│   ├── components/
-│   │   └── drag_drop.py        ← Column picker widgets (multiselect/selectbox)
-│   └── tabs/
-│       ├── qc_tab.py
-│       ├── logic_tab.py
-│       ├── straightlining_tab.py
-│       ├── verbatim_tab.py
-│       ├── eda_tab.py
-│       └── data_tab.py
-├── static/
-│   ├── manifest.json           ← PWA manifest
-│   ├── icon-192.svg
-│   └── icon-512.svg
-├── assets/
-│   ├── app_version.json
-│   └── onboarding_steps.json
-└── tests/
-    └── test_validations.py
-```
+| Version | Precision | Recall | F1 |
+|---|---:|---:|---:|
+| Single-pass lexical baseline | 0.875 | 0.350 | 0.500 |
+| Dataset-only semantic QC | 1.000 | 0.350 | 0.519 |
+| Multimodal detector, no verifier | 0.909 | 1.000 | 0.952 |
+| Final detector + verifier | 1.000 | 1.000 | 1.000 |
 
-## Adding Custom Rules
+The benchmark also computes an audio-review-window proxy: full recordings total 491 seconds; flag windows request 240 seconds, a 51.1% reduction. This is a deterministic workload proxy, **not** a measured human time study.
 
-**Permanent rules** — edit `config/rules.json`:
+These figures prove performance only on the committed, scoped synthetic benchmark. They are not a claim of universal accuracy. Full records are in `evaluation/results/latest.json`; representative verified trajectories are in `evaluation/trajectories.json`.
 
-```json
-{
-  "range_rules":  [{"column": "age", "min": 18, "max": 99}],
-  "logic_rules":  [{
-    "description": "Under 18 must not have job title",
-    "if_conditions":   [{"column": "age",       "operator": "<",       "value": 18}],
-    "then_conditions": [{"column": "job_title",  "operator": "is_null"}]
-  }],
-  "pattern_rules": [{"column": "email", "pattern": "^[^@]+@[^@]+\\.[^@]+$", "description": "Valid email"}]
-}
-```
+See [evaluation/README.md](evaluation/README.md) for labels, scoring, and limitations, and [CHANGELOG_HACKATHON.md](CHANGELOG_HACKATHON.md) for the iteration log.
 
-**Ad-hoc rules** — use the Logic tab in the UI.
-
-**Custom check** — subclass `BaseCheck` in `checks/`, implement `run(df) -> CheckResult`, register in `core/rule_engine.py`.
-
-## Logic Rule Operators
-
-`>` `<` `>=` `<=` `==` `!=` `is_null` `not_null` `is_numeric` `is_string` `in_list` `not_in_list`
-
-## Running Tests
+## Tests and build
 
 ```bash
-pytest tests/ -v
+pytest tests/ -q
+python -m evaluation.run_eval
+cd datasense-ui && npm ci && npm run build
 ```
 
-## Installing as a Desktop App (Chrome)
+CI runs all three gates. At the time of this submission, the backend suite contains 112 passing tests.
 
-1. Open the app in Chrome
-2. Click ⋮ menu → **Save and share → Create shortcut**
-3. Check **"Open as window"** → Create
+## Important API routes
 
-This opens DataSense as a standalone window with no browser chrome, identical to a PWA install. A full PWA install button appears automatically after deploying to HTTPS.
+| Route | Purpose |
+|---|---|
+| `POST /api/agentic/audits` | Create questionnaire + data + recording audit |
+| `GET /api/agentic/audits/{id}/status` | Poll progress |
+| `GET /api/agentic/audits/{id}` | Retrieve full evidence report |
+| `POST /api/agentic/audits/{id}/findings/{finding}/decision` | Save reviewer decision |
+| `GET /api/agentic/audits/{id}/export` | Download Excel evidence report |
+| `POST /api/upload` | Upload a dataset for deterministic QC |
+| `POST /api/run` | Run the deterministic rule engine |
+| `GET /api/results/{job}` | Retrieve deterministic results |
+| `GET /docs` | OpenAPI documentation |
 
-## Deployment (Streamlit Community Cloud)
+## Safety and privacy
 
-1. Push to GitHub
-2. Go to [share.streamlit.io](https://share.streamlit.io) → New app → select this repo, `main`, `app.py`
-3. Under **Advanced → Secrets**, add:
-   ```toml
-   GROQ_API_KEY = "gsk_your_key"
-   ```
+- Public evaluation data is 100% synthetic.
+- Uploaded audit files live in an isolated temporary directory and are deleted after processing.
+- Model/API keys are never returned in API responses or trajectories.
+- Findings do not trigger employment, payment, disciplinary, or respondent decisions.
+- Leading, probing, and ambiguous semantic findings stay in human review.
+- Production refuses to start without an explicit `JWT_SECRET`.
+- Production does not seed the known local demo administrator password.
+
+Read [SECURITY.md](SECURITY.md) before deployment.
+
+## Submission materials
+
+- [SUBMISSION.md](SUBMISSION.md) — rubric-facing project summary and evidence map
+- [DEMO_SCRIPT.md](DEMO_SCRIPT.md) — five-minute recording script
+- [ARCHITECTURE.md](ARCHITECTURE.md) — system design
+- [CHANGELOG_HACKATHON.md](CHANGELOG_HACKATHON.md) — experiments and decisions
+- `evaluation/results/latest.json` — machine-readable results
+- `evaluation/trajectories.json` — representative agent trajectories

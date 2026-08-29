@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 import shared_db
-from routers import auth, dashboard, projects
+from routers import agentic, ai, auth, compare, dashboard, interviewers, projects, qc
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +28,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Ipsos QC Dashboard API",
-    version="1.0.0",
+    title="Servallab SurveyGuard API",
+    description="Deterministic and agentic multimodal quality control for survey research.",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
@@ -39,7 +40,7 @@ _origins = [o.strip() for o in _raw_origins.split(",")]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
-    allow_credentials=True,
+    allow_credentials="*" not in _origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -47,6 +48,11 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+app.include_router(qc.router, prefix="/api")
+app.include_router(ai.router, prefix="/api")
+app.include_router(compare.router, prefix="/api")
+app.include_router(interviewers.router, prefix="/api")
+app.include_router(agentic.router, prefix="/api")
 
 
 @app.get("/health")

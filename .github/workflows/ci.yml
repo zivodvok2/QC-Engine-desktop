@@ -7,7 +7,7 @@ on:
     branches: ["**"]
 
 jobs:
-  test:
+  backend:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -23,10 +23,38 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-api.txt
-          # routers/dashboard.py imports matplotlib for chart/PPT export
-          # generation; it isn't listed in requirements-api.txt.
-          pip install matplotlib
           pip install pytest
 
       - name: Run test suite
         run: pytest tests/ -v
+
+      - name: Run baseline vs final evaluation
+        run: python -m evaluation.run_eval
+
+      - name: Enforce measured improvement
+        run: |
+          python - <<'PY'
+          import json
+          result = json.load(open("evaluation/results/latest.json"))
+          assert result["final"]["f1"] >= 0.80
+          assert result["final"]["f1"] > result["baseline"]["f1"]
+          PY
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: datasense-ui
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: datasense-ui/package-lock.json
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Type-check and build
+        run: npm run build
