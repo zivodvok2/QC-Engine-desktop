@@ -1,81 +1,63 @@
-# SurveyGuard by Servallab
+# QC Central — Ipsos Survey QC Engine
 
-Agentic multimodal quality control for survey research.
+A survey quality-control platform for CATI and CAPI research teams. Upload a dataset, configure checks, and get a flagged report covering missing values, duration anomalies, straightlining, interviewer fraud signals, quota monitoring, and more.
 
-SurveyGuard reads a questionnaire, converts administration instructions into an auditable rule specification, checks the captured dataset with deterministic code, aligns completed interview recordings to the questionnaire, compares spoken answers with captured values and verbatims, independently verifies candidate issues, and produces a reviewer-ready evidence report.
+## Features
 
-The transcription engine is a tool, not an agent. It supplies timestamped evidence; the QC and verification components decide what that evidence does and does not prove.
+### QC Engine (file-based)
+- **QC Report** — missing values, range violations, duplicate records, fabrication patterns, consent/eligibility failures, verbatim quality scoring
+- **Logic Checks** — custom IF / THEN rules to catch invalid conditional response patterns
+- **Straightlining** — flags respondents giving identical answers across rating scale batteries
+- **Interviewers** — weighted risk scores (0–100) per interviewer across fabrication, duration anomaly, straightlining, and productivity signals; supervisor grouping; flag trend chart; AI-generated feedback letters
+- **Quotas** — target vs achieved tracking with RAG colouring; value dropdowns populated from the uploaded dataset; interlocked cross-quota groups; backend persistence per project
+- **Wave Compare** — compare two dataset waves to detect drift, new interviewers, and changed values
+- **EDA** — interactive frequency plots, distributions, correlations, and cross-tabs
+- **Data Preview** — browse the cleaned dataset with column filtering and pagination
+- **Config** — view active configuration and QC run audit trail
+- **Demos** — video walkthroughs for every feature
 
-## Why this exists
+### Dashboard (project management)
+- Project registry with country-based row-level access control
+- Upload QC results to a project (CSV, XLSX, SAV, Parquet supported)
+- Quality Report, Timing, Back-check, Listen-In, Performance, Cancelled, and Combined Report tabs per project
+- Executive summary with KPI grid, key findings, and high-risk interviewer table
+- Interviewer directory with cross-project metrics
+- Quota definitions — CRUD, bulk replace, achievement tracking
+- Admin panel — user management (with country assignment), project creation and editing, upload history, supervisor management
+- Excel and PowerPoint report exports
 
-Survey QC teams currently move between three sources:
+### Auth
+- JWT sessions (7-day expiry)
+- Email OTP for all logins; demo code shown in-UI when SMTP is not configured
+- Google Authenticator TOTP as an alternative to email OTP
+- Role-based access: `admin`, `manager`, `analyst`, `other`
 
-1. questionnaire wording, codes, probes, consent, and routing;
-2. the captured CSV/XLSX/SAV dataset; and
-3. completed interview recordings.
+## Supported file formats
 
-A row can pass every database validation and still be wrong. For example, code `1` may mean *increase* while the respondent clearly says production decreased. SurveyGuard joins those evidence streams without automatically accusing or penalising an interviewer.
+| Format | Extension |
+|---|---|
+| CSV / TSV | `.csv`, `.tsv` |
+| Excel | `.xlsx`, `.xls` |
+| SPSS / SAV | `.sav` |
+| Parquet | `.parquet` |
 
-## What the submitted system does
-
-- Loads CSV, TSV, XLSX, XLS, SAV, and Parquet survey data.
-- Extracts questionnaire rules from TXT, Markdown, JSON, PDF, and DOCX.
-- Transcribes WAV/MP3/M4A/OGG/FLAC/WebM/MP4 through Groq Whisper when configured.
-- Accepts timestamped JSON, SRT, VTT, or TXT transcripts for a fully key-free demo.
-- Preserves supplied speaker labels and uses `unknown` when the transcription provider does not identify a speaker; it never guesses speaker identity.
-- Runs deterministic missing, range, duplicate, logic, duration, straightlining, consent, and pattern checks.
-- Detects audio–data contradictions, verbatim–audio mismatches, missing questions, changed required wording, leading questions, and insufficient probing.
-- Uses a recall-biased detector followed by a stricter independent verifier.
-- Returns `confirmed`, `review`, or `rejected` rather than forcing every signal into pass/fail.
-- Lets a human confirm, reject, or investigate each finding.
-- Exports findings, transcript evidence, and extracted questionnaire rules to Excel.
-
-## Architecture
-
-```mermaid
-flowchart TD
-    A[Questionnaire] --> B[Questionnaire agent]
-    B --> C[Structured rule spec]
-    D[Survey dataset] --> E[Deterministic QC]
-    F[Completed recordings] --> G[Transcription tool]
-    C --> H[Question alignment]
-    G --> H
-    C --> I[Semantic QC detector]
-    D --> I
-    H --> I
-    E --> J[Evidence fusion]
-    I --> J
-    J --> K[Independent verifier]
-    K --> L[Human review queue]
-    L --> M[Excel evidence report]
-```
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for contracts, thresholds, failure handling, and privacy decisions.
-
-## Run the key-free demo
-
-### Docker
+## Quick start
 
 ```bash
-docker build -t surveyguard .
-docker run --rm -p 8000:8000 surveyguard
+git clone https://github.com/zivodvok2/ipsos-qc-engine.git
+cd ipsos-qc-engine
+cp .env.example .env          # edit as needed
+./start.sh                    # starts API + serves built frontend
 ```
 
-Open `http://localhost:8000`. The **Agentic Audit** tab opens by default. Upload:
+Open `http://localhost:8000`. Sign in with `admin@example.com` and the password set in `BOOTSTRAP_ADMIN_PASSWORD`.
 
-- `demo/questionnaire.txt`
-- `demo/survey.csv`
-- `demo/DEMO001.json`
-
-The demo contains a spoken decrease captured as code `1 = Increase`, a verbatim mismatch, and changed read-exactly wording.
-
-### Local development
+## Manual setup
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements-api.txt
-pip install pytest
 
 cd datasense-ui
 npm ci
@@ -85,74 +67,77 @@ cd ..
 uvicorn api:app --host 0.0.0.0 --port 8000
 ```
 
-Copy `.env.example` to `.env` only for local configuration. Do not commit `.env`.
+## Environment variables
 
-## Real recordings
+| Variable | Required | Description |
+|---|---|---|
+| `BOOTSTRAP_ADMIN_EMAIL` | Yes | Email for the seeded admin account |
+| `BOOTSTRAP_ADMIN_PASSWORD` | Yes | Password for the seeded admin account |
+| `JWT_SECRET` | Production | Stable secret for JWT signing; auto-generated in dev (sessions reset on restart) |
+| `APP_ENV` | No | `production` enforces `JWT_SECRET`; default `development` |
+| `GROQ_API_KEY` | No | Enables Groq AI features (verbatim scoring, feedback letters) |
+| `SMTP_HOST` | No | SMTP server for OTP email delivery |
+| `SMTP_PORT` | No | Default `587`; use `465` for SSL |
+| `SMTP_USER` | No | SMTP login username |
+| `SMTP_PASS` | No | SMTP login password |
+| `DISABLE_OTP` | No | Set to `1` to skip OTP in development |
+| `DATABASE_URL` | No | PostgreSQL URL for production; SQLite used if unset |
 
-Set `GROQ_API_KEY` on the server or enter a key in the app settings. Real audio is sent to Groq's transcription endpoint. Transcript-only audits stay local and require no model key.
-
-## Reproduce the evaluation
-
-```bash
-python -m evaluation.run_eval
-```
-
-The harness evaluates the same 20 synthetic cases against every stage. Current committed result:
-
-| Version | Precision | Recall | F1 |
-|---|---:|---:|---:|
-| Single-pass lexical baseline | 0.875 | 0.350 | 0.500 |
-| Dataset-only semantic QC | 1.000 | 0.350 | 0.519 |
-| Multimodal detector, no verifier | 0.909 | 1.000 | 0.952 |
-| Final detector + verifier | 1.000 | 1.000 | 1.000 |
-
-The benchmark also computes an audio-review-window proxy: full recordings total 491 seconds; flag windows request 240 seconds, a 51.1% reduction. This is a deterministic workload proxy, **not** a measured human time study.
-
-These figures prove performance only on the committed, scoped synthetic benchmark. They are not a claim of universal accuracy. Full records are in `evaluation/results/latest.json`; representative verified trajectories are in `evaluation/trajectories.json`.
-
-See [evaluation/README.md](evaluation/README.md) for labels, scoring, and limitations, and [CHANGELOG_HACKATHON.md](CHANGELOG_HACKATHON.md) for the iteration log.
-
-## Tests and build
-
-```bash
-pytest tests/ -q
-python -m evaluation.run_eval
-cd datasense-ui && npm ci && npm run build
-```
-
-CI runs all three gates. At the time of this submission, the backend suite contains 112 passing tests.
-
-## Important API routes
+## Key API routes
 
 | Route | Purpose |
 |---|---|
-| `POST /api/agentic/audits` | Create questionnaire + data + recording audit |
-| `GET /api/agentic/audits/{id}/status` | Poll progress |
-| `GET /api/agentic/audits/{id}` | Retrieve full evidence report |
-| `POST /api/agentic/audits/{id}/findings/{finding}/decision` | Save reviewer decision |
-| `GET /api/agentic/audits/{id}/export` | Download Excel evidence report |
-| `POST /api/upload` | Upload a dataset for deterministic QC |
-| `POST /api/run` | Run the deterministic rule engine |
-| `GET /api/results/{job}` | Retrieve deterministic results |
+| `POST /api/upload` | Upload a dataset file |
+| `GET /api/sheets/{file_id}` | List sheet names for Excel uploads |
+| `POST /api/run` | Run the QC rule engine |
+| `GET /api/status/{job_id}` | Poll job progress |
+| `GET /api/results/{job_id}` | Retrieve QC results |
+| `GET /api/report/{job_id}` | Download Excel QC report |
+| `POST /api/eda` | Generate EDA chart data |
+| `GET /api/eda/values/{file_id}/{column}` | Get distinct values for a column |
+| `GET /api/eda/summary/{file_id}` | Dataset summary statistics |
+| `POST /api/logic/validate` | Validate custom IF/THEN logic rules |
+| `POST /api/auth/login` | Authenticate and receive OTP challenge |
+| `POST /api/auth/verify-otp` | Complete OTP and receive JWT |
+| `POST /api/auth/register` | Self-register a new account |
+| `GET /api/auth/me` | Current user profile |
+| `GET /api/dashboard/summary` | Project summary list |
+| `POST /api/dashboard/projects/full` | Create a project |
+| `GET /api/dashboard/projects/{id}/executive-summary` | Executive summary |
+| `GET /api/dashboard/projects/{id}/quota-definitions` | List quota definitions |
+| `GET /api/dashboard/projects/{id}/quota-report` | Quota achievement report |
+| `GET /api/dashboard/projects/{id}/ppt` | Download PowerPoint report |
 | `GET /docs` | OpenAPI documentation |
 
-## Safety and privacy
+## 19-item enhancement roadmap — completed
 
-- Public evaluation data is 100% synthetic.
-- Uploaded audit files live in an isolated temporary directory and are deleted after processing.
-- Model/API keys are never returned in API responses or trajectories.
-- Findings do not trigger employment, payment, disciplinary, or respondent decisions.
-- Leading, probing, and ambiguous semantic findings stay in human review.
-- Production refuses to start without an explicit `JWT_SECRET`.
-- Production does not seed the known local demo administrator password.
+All 19 items from the Ipsos QC Engine Enhancement & Implementation Proposal have been delivered:
 
-Read [SECURITY.md](SECURITY.md) before deployment.
+| # | Item | Status |
+|---|---|---|
+| 1 | Country-based project access control | Done |
+| 2 | Edit project name and sample target after creation | Done |
+| 3 | 2FA OTP code delivery (email + in-UI fallback) | Done |
+| 4 | Multi-sheet QC configuration for Excel workbooks | Done |
+| 5 | Interactive charts with Excel and PowerPoint export | Done |
+| 6 | Interviewer module usage guidance and zero-value explanation | Done |
+| 7 | QC report save 500 error fixed | Done |
+| 8 | AI Generate Summary 502 error fixed with clear error messages | Done |
+| 9 | SAV / SPSS file format support | Done |
+| 10 | Interlocked quota tracking across combined segments | Done |
+| 11 | Admin file upload at project setup unblocked | Done |
+| 12 | Intermittent upload 422 error fixed | Done |
+| 13 | Inactive Manage link fixed | Done |
+| 14 | Quota outstanding report 404 fixed | Done |
+| 15 | Quota target values auto-populated from uploaded dataset | Done |
+| 16 | Large dataset loading — 150 MB limit enforced with clear message | Done |
+| 17 | Variable quick-access fields now support typing and search | Done |
+| 18 | QC report progress bar and size limit for large datasets | Done |
+| 19 | Executive summary section in project dashboard | Done |
 
-## Submission materials
+## Production notes
 
-- [SUBMISSION.md](SUBMISSION.md) — rubric-facing project summary and evidence map
-- [DEMO_SCRIPT.md](DEMO_SCRIPT.md) — five-minute recording script
-- [ARCHITECTURE.md](ARCHITECTURE.md) — system design
-- [CHANGELOG_HACKATHON.md](CHANGELOG_HACKATHON.md) — experiments and decisions
-- `evaluation/results/latest.json` — machine-readable results
-- `evaluation/trajectories.json` — representative agent trajectories
+- Set `APP_ENV=production` and a stable `JWT_SECRET` before deployment.
+- Use `DATABASE_URL` to point at PostgreSQL; SQLite is for development only.
+- Configure SMTP variables to enable real OTP email delivery.
+- Production refuses to start without `JWT_SECRET`.
