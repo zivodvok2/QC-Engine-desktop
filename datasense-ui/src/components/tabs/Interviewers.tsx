@@ -6,7 +6,7 @@ import {
 } from 'recharts'
 import {
   Users, AlertTriangle, Download, Sparkles, ChevronDown, ChevronUp,
-  CheckCircle2, LayoutDashboard, TrendingUp, Loader2, Activity, Filter,
+  CheckCircle2, LayoutDashboard, TrendingUp, Loader2, Activity, Filter, Info,
 } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
 import { computeRisk, type RiskRow } from '../../api/interviewers'
@@ -189,6 +189,101 @@ function RiskDashboard({
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+// ── Guidance panel ───────────────────────────────────────────────────────────
+
+function InterviewerGuide() {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="card border-line text-xs">
+      <button
+        onClick={() => setOpen(o => !o)}
+        className="w-full flex items-center justify-between px-4 py-3 hover:bg-surface2 transition-colors"
+      >
+        <span className="flex items-center gap-2 text-muted font-medium">
+          <Info size={13} className="text-accent" />
+          How to use this module — expected inputs &amp; interpreting results
+        </span>
+        {open ? <ChevronUp size={12} className="text-muted" /> : <ChevronDown size={12} className="text-muted" />}
+      </button>
+
+      {open && (
+        <div className="border-t border-line px-4 pb-4 pt-3 space-y-4 text-xs text-muted leading-relaxed">
+
+          {/* Prerequisites */}
+          <div className="space-y-1.5">
+            <p className="font-semibold text-tx uppercase tracking-wide text-[10px]">Step 1 — Enable checks before running QC</p>
+            <p>Open the <span className="text-tx font-medium">QC Settings</span> panel in the left sidebar and configure:</p>
+            <ul className="list-disc ml-4 space-y-1">
+              <li><span className="text-tx font-medium">Interviewer column</span> — the exact column name in your dataset that holds the interviewer ID (e.g. <span className="font-mono bg-surface2 px-1 rounded">interviewer_id</span>). This must match the column header exactly, including capitalisation.</li>
+              <li><span className="text-tx font-medium">Duration anomaly</span> — compares each interviewer's average interview length against the team average. Enable this and set the duration column to unlock duration flags.</li>
+              <li><span className="text-tx font-medium">Productivity check</span> — flags interviewers with unusually high or low daily interview counts.</li>
+            </ul>
+            <p>Then click <span className="text-tx font-medium">Run QC</span>. This tab only populates after a completed QC run.</p>
+          </div>
+
+          {/* Column config */}
+          <div className="space-y-1.5">
+            <p className="font-semibold text-tx uppercase tracking-wide text-[10px]">Step 2 — Set columns above and compute</p>
+            <ul className="list-disc ml-4 space-y-1">
+              <li><span className="text-tx font-medium">Interviewer column</span> — required. Must match your dataset.</li>
+              <li><span className="text-tx font-medium">Supervisor column</span> — optional. Adds a supervisor column to the table and flags supervisors with 2+ high-risk interviewers.</li>
+              <li><span className="text-tx font-medium">Date column</span> — optional. Unlocks the flag trend chart and first/last interview dates.</li>
+              <li><span className="text-tx font-medium">Duration column</span> — optional. Adds average, min and max duration columns and the duration performance table.</li>
+            </ul>
+            <p>Click <span className="text-tx font-medium">Compute Risk Scores</span> to generate the table.</p>
+          </div>
+
+          {/* Zero values */}
+          <div className="rounded-lg border border-warning/30 bg-warning/5 p-3 space-y-1.5">
+            <p className="font-semibold text-warning uppercase tracking-wide text-[10px]">Why do all values show zero?</p>
+            <ul className="list-disc ml-4 space-y-1">
+              <li>The interviewer column name does not match a column in your uploaded file — check spelling and capitalisation.</li>
+              <li>The relevant checks (Duration anomaly, Productivity check, Fabrication) are disabled in the sidebar — no flags means a zero score for all interviewers.</li>
+              <li>QC has not been run yet, or the last run failed — the status bar in the header must show <span className="text-accent font-medium">✓ QC complete</span> before this tab produces data.</li>
+              <li>Your dataset has very few rows per interviewer — some checks require a minimum sample to detect anomalies.</li>
+            </ul>
+          </div>
+
+          {/* Interpreting results */}
+          <div className="space-y-1.5">
+            <p className="font-semibold text-tx uppercase tracking-wide text-[10px]">Interpreting the results</p>
+            <table className="w-full border border-line rounded">
+              <thead>
+                <tr className="border-b border-line bg-surface2">
+                  {['Column', 'What it means', 'Action'].map(h => (
+                    <th key={h} className="text-left py-1.5 px-2 text-muted font-medium">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  ['Risk score', 'Composite 0–100 weighted across all flag types. Higher = more anomalies relative to interview volume.', 'Sort descending and investigate from the top.'],
+                  ['HIGH risk', `Score ≥ red threshold (default ${70}). Statistically unlikely to occur by chance.`, 'Prioritise for supervisor review or back-check.'],
+                  ['MEDIUM risk', 'Score between amber and red thresholds. Warrants monitoring.', 'Review flag breakdown; note if concentrated in one check type.'],
+                  ['LOW risk', 'Score below amber threshold. Within expected variation.', 'No immediate action required.'],
+                  ['Flag rate %', 'Percentage of this interviewer\'s records that triggered at least one QC flag.', 'High flag rate with low total interviews can be misleading — check interview count.'],
+                  ['Fabrication flags', 'Duplicate patterns, repeated response sequences, or identical IDs.', 'Strongest signal for investigation — always review manually.'],
+                  ['Duration flags', 'Interviews significantly shorter or longer than the team average.', 'Cross-reference with the duration column; could indicate rushing or pausing.'],
+                  ['Straightlining flags', 'Identical answers across consecutive rating scale questions.', 'Review raw data for the flagged records.'],
+                  ['Productivity flags', 'Daily output far above or below the team norm.', 'High output with other flags = strong fabrication signal.'],
+                ].map(([col, meaning, action]) => (
+                  <tr key={col} className="border-b border-line/50 align-top">
+                    <td className="py-1.5 px-2 text-tx font-medium whitespace-nowrap">{col}</td>
+                    <td className="py-1.5 px-2">{meaning}</td>
+                    <td className="py-1.5 px-2 text-accent/80">{action}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <p className="text-muted/70 italic">Risk scores are indicators, not verdicts. All findings require human review before any action is taken.</p>
+        </div>
+      )}
     </div>
   )
 }
@@ -419,6 +514,9 @@ export function Interviewers() {
           Combines all QC flags into a weighted risk score per interviewer (0–100). Higher = investigate first.
         </p>
       </div>
+
+      {/* Guidance panel */}
+      <InterviewerGuide />
 
       {/* Config row */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">

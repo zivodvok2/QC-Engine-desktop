@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   ShieldCheck, Braces, TrendingDown, Users, Target,
   GitCompare, LineChart, Table2, SlidersHorizontal,
-  Clapperboard, X, AudioLines,
+  Clapperboard, X,
 } from 'lucide-react'
 import { Sidebar } from './components/layout/Sidebar'
 import { Header } from './components/layout/Header'
@@ -18,7 +18,6 @@ import { Interviewers } from './components/tabs/Interviewers'
 import { WaveCompare } from './components/tabs/WaveCompare'
 import { Quotas } from './components/tabs/Quotas'
 import { Demos } from './components/tabs/Demos'
-import { AgenticAudit } from './components/tabs/AgenticAudit'
 import { OnboardingTooltip } from './components/onboarding/OnboardingTooltip'
 import { SettingsPanel } from './components/settings/SettingsPanel'
 import { Dashboard } from './components/dashboard/Dashboard'
@@ -50,7 +49,6 @@ function ThemeSync() {
 }
 
 const FEATURE_CARDS = [
-  { icon: AudioLines,        tab: 'Agentic Audit',   desc: 'Cross-check questionnaire rules, captured values, verbatims, and interview recordings.' },
   { icon: ShieldCheck,       tab: 'QC Report',      desc: 'Missing values, range violations, duplicates, and fabrication flags in one report.' },
   { icon: Braces,            tab: 'Logic Checks',   desc: 'Custom IF / THEN rules to catch invalid conditional patterns.' },
   { icon: TrendingDown,      tab: 'Straightlining', desc: 'Flag respondents giving identical answers across rating scale batteries.' },
@@ -149,7 +147,6 @@ function TabContent() {
   const { activeTab } = useAppStore()
   return (
     <div key={activeTab} className="flex-1 overflow-auto p-6 page-fade">
-      {activeTab === 'Agentic Audit'  && <AgenticAudit />}
       {activeTab === 'QC Report'      && <QCReport />}
       {activeTab === 'Logic Checks'   && <LogicChecks />}
       {activeTab === 'Straightlining' && <Straightlining />}
@@ -183,7 +180,7 @@ function AppShell() {
           <Sidebar />
           <div className="flex-1 flex flex-col overflow-hidden">
             <Header onSettings={openSettings} />
-            {fileId || activeTab === 'Config' || activeTab === 'Agentic Audit' ? (
+            {fileId || activeTab === 'Config' ? (
               <TabContent />
             ) : (
               <main className="flex-1 overflow-auto">
