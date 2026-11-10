@@ -53,15 +53,46 @@ class SummaryRequest(AIRequest):
 async def _chat(request: AIRequest, system: str, prompt: str) -> str:
     key = request.groq_api_key or os.getenv("GROQ_API_KEY")
     if not key:
-        raise HTTPException(status_code=422, detail="A Groq API key is required for this AI action")
-    async with httpx.AsyncClient(timeout=45) as client:
-        response = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json={"model": request.model, "temperature": 0, "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]},
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "No AI provider key configured. "
+                "Set GROQ_API_KEY in the server environment or supply groq_api_key in the request body."
+            ),
         )
+    try:
+        async with httpx.AsyncClient(timeout=45) as client:
+            response = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={
+                    "model": request.model,
+                    "temperature": 0,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            )
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="The AI provider did not respond in time. Try again or use a shorter input.",
+        )
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not reach the AI provider: {exc}",
+        )
+    if response.status_code == 401:
+        raise HTTPException(status_code=502, detail="AI provider rejected the API key — check that GROQ_API_KEY is valid.")
+    if response.status_code == 429:
+        raise HTTPException(status_code=429, detail="AI provider rate limit reached. Wait a moment and try again.")
     if response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="The configured AI provider rejected the request")
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI provider returned an error (HTTP {response.status_code}). Try again later.",
+        )
     return response.json()["choices"][0]["message"]["content"].strip()
 
 

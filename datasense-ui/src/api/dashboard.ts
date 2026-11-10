@@ -117,6 +117,7 @@ export interface DashboardUser {
   email: string
   full_name: string
   role: string
+  country: string | null
   is_active: number
   created_at: string
 }
@@ -226,6 +227,7 @@ export interface CreateProjectFullBody {
   name: string
   client?: string
   job_number?: string
+  country?: string
   sample_target?: number
   start_date?: string
   end_date?: string
@@ -236,6 +238,47 @@ export interface CreateProjectFullBody {
   loi_pct_threshold?: number
   flag_warning_pct?: number
   flag_critical_pct?: number
+}
+
+export interface QuotaDefinition {
+  id: number
+  project_id: number
+  column_name: string
+  value: string
+  target_n: number | null
+  target_pct: number | null
+  interlock_group: string | null
+}
+
+export interface QuotaAchievement {
+  id: number
+  column_name: string
+  value: string
+  target_n: number | null
+  target_pct: number | null
+  interlock_group: string | null
+  achieved_n: number
+  achieved_pct: number
+  status: 'met' | 'over' | 'under'
+}
+
+export interface ExecutiveSummary {
+  project_id: number
+  project_name: string
+  sample_target: number
+  total_submitted: number
+  approved: number
+  cancelled: number
+  completion_pct: number
+  duration_flags: number
+  straight_lining_flags: number
+  gps_flags: number
+  backcheck_total: number
+  backcheck_errors: number
+  listenin_pass: number
+  listenin_fail: number
+  high_risk_interviewers: { code: string; name: string | null; flag_rate: number; bc_errors: number }[]
+  key_findings: string[]
 }
 
 // ── API calls ──────────────────────────────────────────────────────────────────
@@ -360,8 +403,9 @@ export async function createDashboardUser(
   full_name: string,
   role: string,
   token: string,
+  country?: string,
 ): Promise<void> {
-  await client.post('/api/dashboard/users', { email, password, full_name, role }, {
+  await client.post('/api/dashboard/users', { email, password, full_name, role, country }, {
     headers: authHeader(token),
   })
 }
@@ -687,6 +731,77 @@ export async function dedupSupervisors(token: string): Promise<{ groups_merged: 
 
 export async function getInterviewerActions(code: string, token: string): Promise<InterviewerAction[]> {
   const { data } = await client.get<InterviewerAction[]>(`/api/dashboard/interviewers/${encodeURIComponent(code)}/actions`, { headers: authHeader(token) })
+  return data
+}
+
+// User country
+
+export async function updateUserCountry(userId: number, country: string, token: string): Promise<void> {
+  await client.patch(`/api/dashboard/users/${userId}/country`, { country }, { headers: authHeader(token) })
+}
+
+// Quota definitions
+
+export async function getQuotaDefinitions(projectId: number, token: string): Promise<QuotaDefinition[]> {
+  const { data } = await client.get<QuotaDefinition[]>(`/api/dashboard/projects/${projectId}/quota-definitions`, {
+    headers: authHeader(token),
+  })
+  return data
+}
+
+export async function addQuotaDefinition(
+  projectId: number,
+  body: Omit<QuotaDefinition, 'id' | 'project_id'>,
+  token: string,
+): Promise<QuotaDefinition> {
+  const { data } = await client.post<QuotaDefinition>(`/api/dashboard/projects/${projectId}/quota-definitions`, body, {
+    headers: authHeader(token),
+  })
+  return data
+}
+
+export async function updateQuotaDefinition(
+  projectId: number,
+  quotaId: number,
+  body: Omit<QuotaDefinition, 'id' | 'project_id'>,
+  token: string,
+): Promise<QuotaDefinition> {
+  const { data } = await client.put<QuotaDefinition>(`/api/dashboard/projects/${projectId}/quota-definitions/${quotaId}`, body, {
+    headers: authHeader(token),
+  })
+  return data
+}
+
+export async function deleteQuotaDefinition(projectId: number, quotaId: number, token: string): Promise<void> {
+  await client.delete(`/api/dashboard/projects/${projectId}/quota-definitions/${quotaId}`, {
+    headers: authHeader(token),
+  })
+}
+
+export async function bulkReplaceQuotas(
+  projectId: number,
+  quotas: Omit<QuotaDefinition, 'id' | 'project_id'>[],
+  token: string,
+): Promise<{ count: number }> {
+  const { data } = await client.post<{ count: number }>(`/api/dashboard/projects/${projectId}/quota-definitions/bulk`, { quotas }, {
+    headers: authHeader(token),
+  })
+  return data
+}
+
+export async function getQuotaReport(projectId: number, token: string): Promise<QuotaAchievement[]> {
+  const { data } = await client.get<QuotaAchievement[]>(`/api/dashboard/projects/${projectId}/quota-report`, {
+    headers: authHeader(token),
+  })
+  return data
+}
+
+// Executive summary
+
+export async function getExecutiveSummary(projectId: number, token: string): Promise<ExecutiveSummary> {
+  const { data } = await client.get<ExecutiveSummary>(`/api/dashboard/projects/${projectId}/executive-summary`, {
+    headers: authHeader(token),
+  })
   return data
 }
 

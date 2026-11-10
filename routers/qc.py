@@ -25,6 +25,7 @@ MAX_UPLOAD_BYTES = 150 * 1024 * 1024
 class RunRequest(BaseModel):
     file_id: str
     config: dict[str, Any] = Field(default_factory=dict)
+    sheet_name: str | int = 0
 
 
 class SupplementalRequest(BaseModel):
@@ -47,34 +48,65 @@ class EDARequest(BaseModel):
     color_col: str | None = None
     chart_type: str = "bar"
     agg_func: str = "count"
+    sheet_name: str | int = 0
 
 
-async def _load_frame(file_id: str) -> pd.DataFrame:
+async def _load_frame(file_id: str, sheet_name: str | int = 0) -> pd.DataFrame:
     path = await file_store.get(file_id)
     if not path:
         raise HTTPException(status_code=404, detail="File not found or expired")
-    return await asyncio.to_thread(lambda: DataCleaner().clean(DataLoader().load(path)))
+    return await asyncio.to_thread(lambda: DataCleaner().clean(DataLoader().load(path, sheet_name=sheet_name)))
 
 
 @router.post("/upload")
 async def upload_dataset(file: UploadFile = File(...)):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in DataLoader.SUPPORTED:
-        raise HTTPException(status_code=415, detail=f"Unsupported dataset format: {suffix or 'unknown'}")
+        supported = ", ".join(sorted(DataLoader.SUPPORTED))
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported file format '{suffix or 'unknown'}'. Accepted formats: {supported}",
+        )
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Dataset exceeds the 150 MB upload limit")
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
         handle.write(content)
         temporary = Path(handle.name)
+    temporary_path = temporary
     try:
-        df = await asyncio.to_thread(lambda: DataCleaner().clean(DataLoader().load(temporary)))
-        file_id = await file_store.put(temporary, file.filename or f"dataset{suffix}")
+        sheets = DataLoader.get_sheets(temporary_path)
+        df = await asyncio.to_thread(lambda: DataCleaner().clean(DataLoader().load(temporary_path)))
+        file_id = await file_store.put(temporary_path, file.filename or f"dataset{suffix}")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Could not read dataset: {exc}") from exc
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Could not parse '{Path(file.filename or 'dataset').name}': {exc}. "
+                "Check that the file is not password-protected and matches the expected format."
+            ),
+        ) from exc
     finally:
-        temporary.unlink(missing_ok=True)
-    return {"file_id": file_id, "filename": Path(file.filename or "dataset").name, "rows": len(df), "columns": len(df.columns), "column_names": list(map(str, df.columns))}
+        temporary_path.unlink(missing_ok=True)
+    return {
+        "file_id": file_id,
+        "filename": Path(file.filename or "dataset").name,
+        "rows": len(df),
+        "columns": len(df.columns),
+        "column_names": list(map(str, df.columns)),
+        "sheets": sheets,
+    }
+
+
+@router.get("/sheets/{file_id}")
+async def get_sheets(file_id: str):
+    """Return available sheet names for Excel uploads."""
+    path = await file_store.get(file_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="File not found or expired")
+    return {"sheets": DataLoader.get_sheets(path)}
 
 
 @router.get("/columns/{file_id}")
@@ -84,10 +116,10 @@ async def get_columns(file_id: str):
     return {"columns": list(map(str, df.columns)), "dtypes": {str(column): str(dtype) for column, dtype in df.dtypes.items()}, "sample": sample}
 
 
-async def _execute_qc(job_id: str, file_id: str, config: dict[str, Any]) -> None:
+async def _execute_qc(job_id: str, file_id: str, config: dict[str, Any], sheet_name: str | int = 0) -> None:
     try:
         await job_store.update(job_id, status="running", progress=10)
-        frame = await _load_frame(file_id)
+        frame = await _load_frame(file_id, sheet_name=sheet_name)
         await job_store.update(job_id, progress=35)
         results = await asyncio.to_thread(RuleEngine(config).run, frame)
         await job_store.update(job_id, status="complete", progress=100, results=results)
@@ -100,7 +132,7 @@ async def run_qc(req: RunRequest, background_tasks: BackgroundTasks):
     if not await file_store.get(req.file_id):
         raise HTTPException(status_code=404, detail="File not found or expired")
     job = await job_store.create({"file_id": req.file_id})
-    background_tasks.add_task(_execute_qc, job.id, req.file_id, req.config)
+    background_tasks.add_task(_execute_qc, job.id, req.file_id, req.config, req.sheet_name)
     return {"job_id": job.id, "status": job.status}
 
 
@@ -188,11 +220,25 @@ def _aggregate(frame: pd.DataFrame, request: EDARequest) -> dict[str, Any]:
 
 @router.post("/eda")
 async def run_eda(req: EDARequest):
-    frame = await _load_frame(req.file_id)
+    frame = await _load_frame(req.file_id, sheet_name=req.sheet_name)
     try:
         return await asyncio.to_thread(_aggregate, frame, req)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/eda/values/{file_id}/{column}")
+async def get_column_values(file_id: str, column: str, sheet_name: str = "0"):
+    """Return distinct value counts for a categorical column — used by quota builder."""
+    sn: str | int = int(sheet_name) if sheet_name.isdigit() else sheet_name
+    frame = await _load_frame(file_id, sheet_name=sn)
+    if column not in frame.columns:
+        raise HTTPException(status_code=404, detail=f"Column '{column}' not found")
+    counts = frame[column].fillna("(blank)").astype(str).value_counts().head(100)
+    return {
+        "column": column,
+        "values": [{"value": str(k), "count": int(v)} for k, v in counts.items()],
+    }
 
 
 @router.get("/eda/summary/{file_id}")

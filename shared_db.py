@@ -174,7 +174,7 @@ def get_all_users() -> list:
     return [dict(r) for r in rows]
 
 
-def create_user(email: str, password_hash: str, full_name: str, role: str) -> tuple[bool, str]:
+def create_user(email: str, password_hash: str, full_name: str, role: str, country: str | None = None) -> tuple[bool, str]:
     try:
         conn = get_conn()
         existing = conn.execute("SELECT id FROM users WHERE email=%s", (email,)).fetchone()
@@ -182,8 +182,8 @@ def create_user(email: str, password_hash: str, full_name: str, role: str) -> tu
             conn.close()
             return False, "A user with that email already exists."
         conn.execute(
-            "INSERT INTO users (email, password_hash, full_name, role, is_active) VALUES (%s,%s,%s,%s,1)",
-            (email, password_hash, full_name, role),
+            "INSERT INTO users (email, password_hash, full_name, role, is_active, country) VALUES (%s,%s,%s,%s,1,%s)",
+            (email, password_hash, full_name, role, country),
         )
         conn.commit()
         conn.close()
@@ -246,6 +246,13 @@ def delete_user(user_id: int):
 def update_user_role(user_id: int, role: str):
     conn = get_conn()
     conn.execute("UPDATE users SET role=%s WHERE id=%s", (role, user_id))
+    conn.commit()
+    conn.close()
+
+
+def update_user_country(user_id: int, country: str):
+    conn = get_conn()
+    conn.execute("UPDATE users SET country=%s WHERE id=%s", (country or None, user_id))
     conn.commit()
     conn.close()
 
@@ -315,6 +322,24 @@ def get_all_projects() -> list:
     return [dict(r) for r in rows]
 
 
+def get_all_projects_for_user(user: dict) -> list:
+    """Return projects visible to this user, filtered by country for non-admins."""
+    conn = get_conn()
+    if user.get("role") == "admin":
+        rows = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
+    else:
+        user_country = user.get("country") or ""
+        if user_country:
+            rows = conn.execute(
+                "SELECT * FROM projects WHERE (country=%s OR country IS NULL OR country='') ORDER BY status, name",
+                (user_country,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
 def get_project(project_id: int) -> Optional[dict]:
     conn = get_conn()
     row = conn.execute("SELECT * FROM projects WHERE id=%s", (project_id,)).fetchone()
@@ -356,6 +381,7 @@ def create_project_full(
     loi_pct_threshold: float = 0.50,
     flag_warning_pct: float = 5.0,
     flag_critical_pct: float = 10.0,
+    country: Optional[str] = None,
 ) -> int:
     conn = get_conn()
     cur = conn.execute(
@@ -363,12 +389,12 @@ def create_project_full(
            (name, job_number, client, sample_target, start_date, end_date,
             backcheck_target, listenin_target, accompaniment_target,
             loi_min_minutes, loi_pct_threshold, flag_warning_pct, flag_critical_pct,
-            created_by)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+            created_by, country)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (name, job_number, client, sample_target, start_date, end_date,
          backcheck_target, listenin_target, accompaniment_target,
          loi_min_minutes, loi_pct_threshold, flag_warning_pct, flag_critical_pct,
-         created_by),
+         created_by, country or None),
     )
     project_id = cur.fetchone()["id"]
     conn.commit()
@@ -380,7 +406,7 @@ def update_project(project_id: int, **kwargs):
     allowed = {"name", "job_number", "client", "sample_target", "start_date", "end_date",
                "status", "backcheck_target", "listenin_target", "accompaniment_target",
                "loi_min_minutes", "loi_pct_threshold", "flag_warning_pct", "flag_critical_pct",
-               "column_config"}
+               "column_config", "country"}
     fields = {k: v for k, v in kwargs.items() if k in allowed}
     if not fields:
         return
@@ -444,13 +470,14 @@ def insert_quality_records(
     ]
     all_cols = std_cols + ["extra_data"]
     conn = get_conn()
+    _skip = {"id", "project_id", "upload_id", "uploaded_by", "upload_date", "extra_data"}
     for r in records:
-        extra = {
-            k: v for k, v in r.items()
-            if k not in std_cols
-            and k not in ("id", "project_id", "upload_id", "uploaded_by", "upload_date")
-        }
-        extra_json = json.dumps(extra) if extra else None
+        # Use pre-computed extra_data from the record if present; otherwise build it
+        if "extra_data" in r:
+            extra_json = r["extra_data"]  # already a JSON string from _df_to_quality_records
+        else:
+            extra = {k: v for k, v in r.items() if k not in std_cols and k not in _skip}
+            extra_json = json.dumps(extra) if extra else None
         conn.execute(
             f"""INSERT INTO quality_report_records
                 (project_id, upload_id, uploaded_by, {', '.join(all_cols)})
@@ -714,10 +741,20 @@ def delete_wave_records(project_id: int, wave_label: str, report_type: str):
 
 # ── Dashboard summary ──────────────────────────────────────────────────────────
 
-def get_dashboard_summary() -> list:
-    """Summary stats for all projects — used on the main dashboard overview."""
+def get_dashboard_summary(user: Optional[dict] = None) -> list:
+    """Summary stats for projects visible to this user."""
     conn = get_conn()
-    projects = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
+    if user and user.get("role") != "admin":
+        user_country = user.get("country") or ""
+        if user_country:
+            projects = conn.execute(
+                "SELECT * FROM projects WHERE (country=%s OR country IS NULL OR country='') ORDER BY status, name",
+                (user_country,),
+            ).fetchall()
+        else:
+            projects = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
+    else:
+        projects = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
     result = []
     for p in projects:
         pid = p["id"]
@@ -1018,6 +1055,16 @@ def init_tables():
             email_sent INTEGER DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
+        """CREATE TABLE IF NOT EXISTS project_quota_definitions (
+            id SERIAL PRIMARY KEY,
+            project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+            column_name TEXT NOT NULL,
+            value TEXT NOT NULL,
+            target_n INTEGER DEFAULT 0,
+            target_pct REAL DEFAULT 0,
+            interlock_group TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""",
     ]
 
     for sql in tables:
@@ -1042,6 +1089,8 @@ def init_tables():
     _safe_add_column(conn, "upload_log", "wave_label", "TEXT")
     _safe_add_column(conn, "upload_log", "is_locked", "INTEGER DEFAULT 0")
     _safe_add_column(conn, "interviewers", "is_blocked", "INTEGER DEFAULT 0")
+    _safe_add_column(conn, "users", "country", "TEXT")
+    _safe_add_column(conn, "projects", "country", "TEXT")
 
     # Seed a local demo admin outside production. Production requires explicit
     # bootstrap credentials so a known password is never deployed accidentally.
@@ -1496,6 +1545,123 @@ def get_project_activity(project_id: Optional[int] = None, limit: int = 20) -> l
         ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+# ── Project quota definitions ──────────────────────────────────────────────────
+
+def get_project_quotas(project_id: int) -> list:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM project_quota_definitions WHERE project_id=%s ORDER BY id",
+        (project_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def upsert_project_quota(
+    project_id: int,
+    column_name: str,
+    value: str,
+    target_n: int = 0,
+    target_pct: float = 0,
+    interlock_group: Optional[str] = None,
+    quota_id: Optional[int] = None,
+) -> int:
+    conn = get_conn()
+    if quota_id:
+        conn.execute(
+            """UPDATE project_quota_definitions
+               SET column_name=%s, value=%s, target_n=%s, target_pct=%s, interlock_group=%s
+               WHERE id=%s AND project_id=%s""",
+            (column_name, value, target_n, target_pct, interlock_group, quota_id, project_id),
+        )
+    else:
+        cur = conn.execute(
+            """INSERT INTO project_quota_definitions
+               (project_id, column_name, value, target_n, target_pct, interlock_group)
+               VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
+            (project_id, column_name, value, target_n, target_pct, interlock_group),
+        )
+        quota_id = cur.fetchone()["id"]
+    conn.commit()
+    conn.close()
+    return quota_id
+
+
+def delete_project_quota(quota_id: int, project_id: int):
+    conn = get_conn()
+    conn.execute(
+        "DELETE FROM project_quota_definitions WHERE id=%s AND project_id=%s",
+        (quota_id, project_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def clear_project_quotas(project_id: int):
+    conn = get_conn()
+    conn.execute("DELETE FROM project_quota_definitions WHERE project_id=%s", (project_id,))
+    conn.commit()
+    conn.close()
+
+
+def get_quota_achievement(project_id: int) -> list:
+    """Compute achieved vs target for each quota definition using quality_report_records."""
+    quotas = get_project_quotas(project_id)
+    if not quotas:
+        return []
+
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT extra_data, region, location, approval_status, interviewer_id FROM quality_report_records WHERE project_id=%s",
+        (project_id,),
+    ).fetchall()
+    conn.close()
+
+    # Build a list of dicts with all columns (including extra_data unpacked)
+    flat_rows: list[dict] = []
+    for r in rows:
+        rec = dict(r)
+        extra = rec.pop("extra_data", None)
+        if extra:
+            try:
+                parsed = json.loads(extra)
+                # Handle legacy double-wrapping: {"extra_data": "{...}"}
+                if isinstance(parsed, dict) and list(parsed.keys()) == ["extra_data"]:
+                    inner = parsed.get("extra_data")
+                    if isinstance(inner, str):
+                        try:
+                            parsed = json.loads(inner)
+                        except Exception:
+                            pass
+                rec.update(parsed)
+            except Exception:
+                pass
+        flat_rows.append(rec)
+
+    total = len(flat_rows) or 1
+    results = []
+    for q in quotas:
+        col = q["column_name"]
+        val = str(q["value"]).strip().lower()
+        achieved = sum(
+            1 for r in flat_rows
+            if str(r.get(col, "")).strip().lower() == val
+        )
+        achieved_pct = round(achieved / total * 100, 1)
+        target_n = q.get("target_n") or 0
+        target_pct = q.get("target_pct") or 0
+        fill = achieved / target_n if target_n > 0 else (achieved_pct / target_pct if target_pct > 0 else 0)
+        status = "over" if fill > 1.05 else "met" if fill >= 0.90 else "under"
+        results.append({
+            **q,
+            "achieved_n": achieved,
+            "achieved_pct": achieved_pct,
+            "total_records": total,
+            "status": status,
+        })
+    return results
 
 
 # ── Interviewer block / warn / escalate ────────────────────────────────────────

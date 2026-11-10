@@ -163,6 +163,7 @@ class CreateUserBody(BaseModel):
     password: str
     full_name: str
     role: str
+    country: Optional[str] = None
 
 
 class UpdateRoleBody(BaseModel):
@@ -187,6 +188,7 @@ class CreateProjectFullBody(BaseModel):
     loi_pct_threshold: float = 0.50
     flag_warning_pct: float = 5.0
     flag_critical_pct: float = 10.0
+    country: Optional[str] = None
 
 
 class UpdateProjectBody(BaseModel):
@@ -204,6 +206,7 @@ class UpdateProjectBody(BaseModel):
     loi_pct_threshold: Optional[float] = None
     flag_warning_pct: Optional[float] = None
     flag_critical_pct: Optional[float] = None
+    country: Optional[str] = None
 
 
 class AssignUserBody(BaseModel):
@@ -241,7 +244,7 @@ class ManualListenInBody(BaseModel):
 @router.get("/summary")
 def get_summary(user: dict = Depends(get_current_user)):
     _require_db()
-    return shared_db.get_dashboard_summary()
+    return shared_db.get_dashboard_summary(user=user)
 
 
 @router.get("/activity")
@@ -542,7 +545,8 @@ def create_user(body: CreateUserBody, user: dict = Depends(get_current_user)):
     import bcrypt
     hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
     ok, err = shared_db.create_user(
-        body.email.strip().lower(), hashed, body.full_name.strip(), body.role
+        body.email.strip().lower(), hashed, body.full_name.strip(), body.role,
+        country=body.country.strip() if body.country else None,
     )
     if not ok:
         raise HTTPException(status_code=409, detail=err)
@@ -694,6 +698,7 @@ def create_project_full(body: CreateProjectFullBody, user: dict = Depends(get_cu
         loi_pct_threshold=body.loi_pct_threshold,
         flag_warning_pct=body.flag_warning_pct,
         flag_critical_pct=body.flag_critical_pct,
+        country=body.country,
     )
     return shared_db.get_project(project_id)
 
@@ -1518,8 +1523,20 @@ async def download_project_ppt(
     project_id: int,
     current_user=Depends(get_current_user),
 ):
-    from ppt_generator import build_project_ppt
-    pptx_bytes = build_project_ppt(project_id)
+    _require_db()
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        from ppt_generator import build_project_ppt
+        pptx_bytes = build_project_ppt(project_id)
+    except ImportError:
+        raise HTTPException(
+            status_code=503,
+            detail="PowerPoint export is not available — install python-pptx on the server.",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to build presentation: {exc}")
     buf = io.BytesIO(pptx_bytes)
     buf.seek(0)
     return StreamingResponse(
@@ -1527,3 +1544,209 @@ async def download_project_ppt(
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": f'attachment; filename="QC_Report_Project_{project_id}.pptx"'},
     )
+
+
+# ── Quota definitions ──────────────────────────────────────────────────────────
+
+class QuotaDefinitionBody(BaseModel):
+    column_name: str
+    value: str
+    target_n: int = 0
+    target_pct: float = 0
+    interlock_group: Optional[str] = None
+
+
+class BulkQuotaBody(BaseModel):
+    quotas: List[QuotaDefinitionBody]
+
+
+@router.get("/projects/{project_id}/quota-definitions")
+def get_quota_definitions(project_id: int, user: dict = Depends(get_current_user)):
+    _require_db()
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return shared_db.get_project_quotas(project_id)
+
+
+@router.post("/projects/{project_id}/quota-definitions", status_code=201)
+def add_quota_definition(
+    project_id: int,
+    body: QuotaDefinitionBody,
+    user: dict = Depends(get_current_user),
+):
+    _require_db()
+    _require_upload(user)
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    qid = shared_db.upsert_project_quota(
+        project_id, body.column_name, body.value,
+        body.target_n, body.target_pct, body.interlock_group,
+    )
+    return {"id": qid, **body.model_dump(), "project_id": project_id}
+
+
+@router.put("/projects/{project_id}/quota-definitions/{quota_id}")
+def update_quota_definition(
+    project_id: int,
+    quota_id: int,
+    body: QuotaDefinitionBody,
+    user: dict = Depends(get_current_user),
+):
+    _require_db()
+    _require_upload(user)
+    shared_db.upsert_project_quota(
+        project_id, body.column_name, body.value,
+        body.target_n, body.target_pct, body.interlock_group,
+        quota_id=quota_id,
+    )
+    return {"status": "ok"}
+
+
+@router.delete("/projects/{project_id}/quota-definitions/{quota_id}", status_code=204)
+def delete_quota_definition(
+    project_id: int,
+    quota_id: int,
+    user: dict = Depends(get_current_user),
+):
+    _require_db()
+    _require_upload(user)
+    shared_db.delete_project_quota(quota_id, project_id)
+
+
+@router.post("/projects/{project_id}/quota-definitions/bulk")
+def bulk_replace_quotas(
+    project_id: int,
+    body: BulkQuotaBody,
+    user: dict = Depends(get_current_user),
+):
+    """Replace all quota definitions for a project in one call."""
+    _require_db()
+    _require_upload(user)
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    shared_db.clear_project_quotas(project_id)
+    ids = []
+    for q in body.quotas:
+        qid = shared_db.upsert_project_quota(
+            project_id, q.column_name, q.value,
+            q.target_n, q.target_pct, q.interlock_group,
+        )
+        ids.append(qid)
+    return {"saved": len(ids), "ids": ids}
+
+
+@router.get("/projects/{project_id}/quota-report")
+def get_quota_report(project_id: int, user: dict = Depends(get_current_user)):
+    """Return quota achievement computed from stored quality records."""
+    _require_db()
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    rows = shared_db.get_quota_achievement(project_id)
+    return rows
+
+
+# ── Executive summary ──────────────────────────────────────────────────────────
+
+@router.get("/projects/{project_id}/executive-summary")
+def get_executive_summary(project_id: int, user: dict = Depends(get_current_user)):
+    """High-level summary of QC findings for management reporting."""
+    _require_db()
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    quality = shared_db.get_quality_records(project_id)
+    backcheck = shared_db.get_backcheck_records(project_id)
+    listen_in = shared_db.get_listen_in_records(project_id)
+
+    total = len(quality)
+    approved = sum(1 for r in quality if r.get("approval_status") == "Approved")
+    cancelled = sum(1 for r in quality if r.get("approval_status") == "Cancelled")
+    dur_flags = sum(1 for r in quality if r.get("duration_flag") == "Flag")
+    sl_flags = sum(1 for r in quality if r.get("straight_lining") == "Flag")
+    gps_flags = sum(1 for r in quality if r.get("gps_status") == "Flag")
+
+    target = project.get("sample_target") or 0
+    completion_pct = round(approved / target * 100, 1) if target > 0 else 0
+
+    bc_total = len(backcheck)
+    bc_errors = sum(
+        sum(r.get(f"error_{i:02d}", 0) or 0 for i in range(1, 14))
+        for r in backcheck
+    )
+
+    li_pass = sum(1 for r in listen_in if r.get("result") == "Pass")
+    li_fail = sum(1 for r in listen_in if r.get("result") == "Fail")
+
+    # Flag rate by interviewer
+    itv_flags: Dict[str, int] = {}
+    itv_total: Dict[str, int] = {}
+    for r in quality:
+        code = r.get("interviewer_id") or "Unknown"
+        itv_total[code] = itv_total.get(code, 0) + 1
+        if r.get("duration_flag") == "Flag" or r.get("straight_lining") == "Flag":
+            itv_flags[code] = itv_flags.get(code, 0) + 1
+    high_risk = [
+        {"interviewer_id": c, "flag_count": itv_flags[c], "total": itv_total[c],
+         "flag_rate": round(itv_flags[c] / itv_total[c] * 100, 1)}
+        for c in itv_flags
+        if itv_total[c] > 0 and itv_flags[c] / itv_total[c] >= 0.15
+    ]
+    high_risk.sort(key=lambda x: x["flag_rate"], reverse=True)
+
+    key_findings = []
+    if dur_flags > 0:
+        key_findings.append(f"{dur_flags} interview(s) flagged for duration anomalies ({round(dur_flags/total*100,1) if total else 0}%)")
+    if sl_flags > 0:
+        key_findings.append(f"{sl_flags} interview(s) flagged for straight-lining ({round(sl_flags/total*100,1) if total else 0}%)")
+    if gps_flags > 0:
+        key_findings.append(f"{gps_flags} interview(s) with GPS status issues")
+    if bc_errors > 0:
+        key_findings.append(f"{bc_errors} back-check error(s) recorded across {bc_total} back-checks")
+    if li_fail > 0:
+        key_findings.append(f"{li_fail} listen-in(s) failed out of {li_pass + li_fail} conducted")
+    if high_risk:
+        key_findings.append(f"{len(high_risk)} interviewer(s) with ≥15% flag rate require review")
+    if completion_pct < 50 and target > 0:
+        key_findings.append(f"Sample completion at {completion_pct}% of target — fieldwork ongoing")
+
+    return {
+        "project_id": project_id,
+        "project_name": project.get("name"),
+        "sample_target": target,
+        "total_submitted": total,
+        "approved": approved,
+        "cancelled": cancelled,
+        "completion_pct": completion_pct,
+        "duration_flags": dur_flags,
+        "straight_lining_flags": sl_flags,
+        "gps_flags": gps_flags,
+        "backcheck_total": bc_total,
+        "backcheck_errors": bc_errors,
+        "listenin_pass": li_pass,
+        "listenin_fail": li_fail,
+        "high_risk_interviewers": high_risk[:10],
+        "key_findings": key_findings,
+    }
+
+
+# ── User country management ────────────────────────────────────────────────────
+
+class UpdateCountryBody(BaseModel):
+    country: str
+
+
+@router.patch("/users/{user_id}/country")
+def update_user_country(
+    user_id: int,
+    body: UpdateCountryBody,
+    user: dict = Depends(get_current_user),
+):
+    _require_db()
+    _require_admin(user)
+    shared_db.update_user_country(user_id, body.country)
+    return {"status": "ok"}

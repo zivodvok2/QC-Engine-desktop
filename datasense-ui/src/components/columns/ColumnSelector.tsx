@@ -1,5 +1,5 @@
-import React from 'react'
-import { X } from 'lucide-react'
+import React, { useState } from 'react'
+import { X, Search } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
 
 interface Props {
@@ -8,12 +8,17 @@ interface Props {
   multi?: boolean
   label?: string
   placeholder?: string
-  columns?: string[]   // override store columns if needed
+  columns?: string[]
 }
 
 export function ColumnSelector({ selected, onChange, multi = true, label, placeholder, columns: colsProp }: Props) {
   const storeColumns = useAppStore((s) => s.columnNames)
   const columns = colsProp ?? storeColumns
+  const [search, setSearch] = useState('')
+
+  const filtered = search.trim()
+    ? columns.filter((c) => c.toLowerCase().includes(search.toLowerCase()))
+    : columns
 
   const toggle = (col: string) => {
     if (multi) {
@@ -54,9 +59,26 @@ export function ColumnSelector({ selected, onChange, multi = true, label, placeh
         </div>
       )}
 
+      {/* Search input — only shown when there are enough columns to warrant it */}
+      {columns.length > 8 && (
+        <div className="relative">
+          <Search size={11} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+          <input
+            type="text"
+            className="w-full pl-7 pr-2 py-1 text-xs"
+            placeholder="Filter columns…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+      )}
+
       {/* Column chips */}
       <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
-        {columns.map((col) => {
+        {filtered.length === 0 && (
+          <p className="text-xs text-muted italic">No columns match "{search}"</p>
+        )}
+        {filtered.map((col) => {
           const active = selected.includes(col)
           return (
             <button

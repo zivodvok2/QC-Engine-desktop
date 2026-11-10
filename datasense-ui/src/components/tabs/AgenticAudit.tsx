@@ -124,7 +124,7 @@ export function AgenticAudit() {
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-2 text-accent text-xs font-bold uppercase tracking-widest mb-2"><Sparkles size={13} /> Agentic multimodal QC</div>
-          <h1 className="font-display text-3xl font-extrabold text-tx">SurveyGuard Audit</h1>
+          <h1 className="font-display text-3xl font-extrabold text-tx">QC Central Audit</h1>
           <p className="text-sm text-muted mt-2 max-w-3xl">Review the questionnaire, captured data, and completed interview recordings together. The verifier rejects weak AI flags before they reach the human review queue.</p>
         </div>
         {report && <button onClick={() => downloadAgenticAudit(report.audit_id)} className="btn-primary flex items-center gap-2"><Download size={15} /> Export evidence report</button>}
@@ -140,7 +140,7 @@ export function AgenticAudit() {
           <div className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <BookOpenCheck size={18} className="text-accent mt-0.5" />
-              <div><p className="text-sm font-semibold text-tx">Audio is post-interview evidence</p><p className="text-xs text-muted mt-0.5">SurveyGuard never takes punitive action. Confirmed and uncertain findings remain reviewer decisions.</p></div>
+              <div><p className="text-sm font-semibold text-tx">Audio is post-interview evidence</p><p className="text-xs text-muted mt-0.5">QC Central never takes punitive action. Confirmed and uncertain findings remain reviewer decisions.</p></div>
             </div>
             <button disabled={running || !questionnaire[0] || !dataset[0] || !recordings.length} onClick={run} className="btn-primary min-w-44 flex items-center justify-center gap-2">
               {running ? <Loader2 size={16} className="animate-spin" /> : <UploadCloud size={16} />}{running ? `Auditing ${progress}%` : 'Run multimodal audit'}

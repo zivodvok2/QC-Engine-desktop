@@ -1,8 +1,8 @@
 import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Loader2 } from 'lucide-react'
+import { Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { useAppStore } from '../../store/appStore'
-import { getDashboardSummary, type ProjectSummary } from '../../api/dashboard'
+import { getDashboardSummary, getExecutiveSummary, type ProjectSummary, type ExecutiveSummary } from '../../api/dashboard'
 import { DataTab } from './tabs/DataTab'
 import { QualityReportTab } from './tabs/QualityReportTab'
 import { BackcheckTab } from './tabs/BackcheckTab'
@@ -13,7 +13,7 @@ import { CancelledTab } from './tabs/CancelledTab'
 import { AdminTab } from './tabs/AdminTab'
 import { CombinedReportTab } from './tabs/CombinedReportTab'
 
-type SubTab = 'data' | 'quality' | 'backcheck' | 'listenin' | 'performance' | 'timing' | 'cancelled' | 'combined' | 'admin'
+type SubTab = 'data' | 'quality' | 'backcheck' | 'listenin' | 'performance' | 'timing' | 'cancelled' | 'combined' | 'admin' | 'summary'
 
 export const ADMIN_ROLES = new Set(['admin'])
 
@@ -34,7 +34,15 @@ export function ProjectDetail({ id }: Props) {
 
   const isAdmin = authUser && ADMIN_ROLES.has(authUser.role)
 
+  const { data: execSummary, isLoading: execLoading } = useQuery<ExecutiveSummary>({
+    queryKey: ['exec-summary', id],
+    queryFn: () => getExecutiveSummary(id, token),
+    enabled: !!token && subTab === 'summary',
+    staleTime: 60_000,
+  })
+
   const tabs: { key: SubTab; label: string }[] = [
+    { key: 'summary',      label: 'Executive Summary' },
     { key: 'data',         label: 'Data' },
     { key: 'quality',      label: 'Quality Report' },
     { key: 'backcheck',    label: 'Back-check' },
@@ -142,6 +150,17 @@ export function ProjectDetail({ id }: Props) {
       </div>
 
       {/* Tab content */}
+      {subTab === 'summary' && (
+        execLoading ? (
+          <div className="flex items-center gap-2 text-muted text-sm p-4">
+            <Loader2 size={14} className="animate-spin" /> Building executive summary…
+          </div>
+        ) : execSummary ? (
+          <ExecutiveSummaryPanel summary={execSummary} />
+        ) : (
+          <p className="text-sm text-muted p-4">No data available yet. Upload quality records to generate a summary.</p>
+        )
+      )}
       {subTab === 'data'         && <DataTab projectId={id} onViewResults={() => setSubTab('quality')} />}
       {subTab === 'quality'      && <QualityReportTab projectId={id} />}
       {subTab === 'backcheck'    && <BackcheckTab projectId={id} target={project.backcheck_target} />}
@@ -151,6 +170,86 @@ export function ProjectDetail({ id }: Props) {
       {subTab === 'cancelled'    && <CancelledTab projectId={id} />}
       {subTab === 'combined'     && <CombinedReportTab projectId={id} />}
       {subTab === 'admin'        && isAdmin && <AdminTab projectId={id} />}
+    </div>
+  )
+}
+
+function ExecutiveSummaryPanel({ summary: s }: { summary: ExecutiveSummary }) {
+  const kpis = [
+    { label: 'Total submitted', value: s.total_submitted },
+    { label: 'Approved',        value: s.approved,        color: 'text-accent' },
+    { label: 'Cancelled',       value: s.cancelled,       color: s.cancelled > 0 ? 'text-warning' : undefined },
+    { label: 'Completion',      value: `${s.completion_pct.toFixed(1)}%`, color: s.completion_pct >= 80 ? 'text-accent' : 'text-warning' },
+    { label: 'Duration flags',  value: s.duration_flags,  color: s.duration_flags > 0 ? 'text-critical' : 'text-muted' },
+    { label: 'Straight-lining', value: s.straight_lining_flags, color: s.straight_lining_flags > 0 ? 'text-critical' : 'text-muted' },
+    { label: 'GPS flags',       value: s.gps_flags,       color: s.gps_flags > 0 ? 'text-warning' : 'text-muted' },
+    { label: 'BC conducted',    value: s.backcheck_total },
+    { label: 'BC errors',       value: s.backcheck_errors, color: s.backcheck_errors > 0 ? 'text-critical' : 'text-muted' },
+    { label: 'Listen-in pass',  value: s.listenin_pass,   color: 'text-accent' },
+    { label: 'Listen-in fail',  value: s.listenin_fail,   color: s.listenin_fail > 0 ? 'text-critical' : 'text-muted' },
+  ]
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      {/* KPI grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+        {kpis.map(({ label, value, color }) => (
+          <div key={label} className="card2 px-4 py-3 space-y-1">
+            <p className="label">{label}</p>
+            <p className={`text-2xl font-display font-extrabold ${color ?? 'text-tx'}`}>{value}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Key findings */}
+      {s.key_findings.length > 0 && (
+        <div className="card p-4 space-y-2">
+          <h3 className="text-sm font-semibold text-tx">Key Findings</h3>
+          <ul className="space-y-1.5">
+            {s.key_findings.map((f, i) => (
+              <li key={i} className="flex items-start gap-2 text-sm text-tx">
+                <AlertTriangle size={13} className="text-warning mt-0.5 shrink-0" />
+                {f}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* High-risk interviewers */}
+      {s.high_risk_interviewers.length > 0 && (
+        <div className="card p-4 space-y-3">
+          <h3 className="text-sm font-semibold text-tx">High-Risk Interviewers</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-line">
+                  {['Code', 'Name', 'Flag rate', 'BC errors'].map((h) => (
+                    <th key={h} className="text-left py-2 px-3 text-muted font-normal">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {s.high_risk_interviewers.map((itv) => (
+                  <tr key={itv.code} className="border-b border-line/50 hover:bg-surface2 transition-colors">
+                    <td className="py-2 px-3 font-mono text-tx">{itv.code}</td>
+                    <td className="py-2 px-3 text-muted">{itv.name ?? '—'}</td>
+                    <td className="py-2 px-3 text-critical font-medium">{(itv.flag_rate * 100).toFixed(1)}%</td>
+                    <td className="py-2 px-3 text-critical font-medium">{itv.bc_errors}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {s.key_findings.length === 0 && s.high_risk_interviewers.length === 0 && (
+        <div className="flex items-center gap-2 text-sm text-accent p-4 card">
+          <CheckCircle2 size={16} />
+          No critical issues detected based on current data.
+        </div>
+      )}
     </div>
   )
 }

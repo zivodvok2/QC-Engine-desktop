@@ -33,11 +33,11 @@ export function AdminTab({ projectId }: Props) {
     enabled: !!token,
   })
 
-  const [newUser, setNewUser] = useState({ email: '', password: '', full_name: '', role: 'qc_officer' })
+  const [newUser, setNewUser] = useState({ email: '', password: '', full_name: '', role: 'qc_officer', country: '' })
   const createUserMut = useMutation({
-    mutationFn: () => createDashboardUser(newUser.email, newUser.password, newUser.full_name, newUser.role, token),
+    mutationFn: () => createDashboardUser(newUser.email, newUser.password, newUser.full_name, newUser.role, token, newUser.country || undefined),
     onSuccess: () => {
-      setNewUser({ email: '', password: '', full_name: '', role: 'qc_officer' })
+      setNewUser({ email: '', password: '', full_name: '', role: 'qc_officer', country: '' })
       qc.invalidateQueries({ queryKey: ['dash-users'] })
     },
   })
@@ -75,7 +75,7 @@ export function AdminTab({ projectId }: Props) {
 
   const [newProject, setNewProject] = useState({
     name: '', client: '', job_number: '', sample_target: 0,
-    start_date: '', end_date: '',
+    start_date: '', end_date: '', country: '',
     backcheck_target: 0.20, listenin_target: 0.10, accompaniment_target: 0.20,
   })
 
@@ -87,22 +87,24 @@ export function AdminTab({ projectId }: Props) {
       sample_target: newProject.sample_target,
       start_date: newProject.start_date || undefined,
       end_date: newProject.end_date || undefined,
+      country: newProject.country || undefined,
       backcheck_target: newProject.backcheck_target,
       listenin_target: newProject.listenin_target,
       accompaniment_target: newProject.accompaniment_target,
     }, token),
     onSuccess: () => {
-      setNewProject({ name: '', client: '', job_number: '', sample_target: 0, start_date: '', end_date: '', backcheck_target: 0.20, listenin_target: 0.10, accompaniment_target: 0.20 })
+      setNewProject({ name: '', client: '', job_number: '', sample_target: 0, start_date: '', end_date: '', country: '', backcheck_target: 0.20, listenin_target: 0.10, accompaniment_target: 0.20 })
       qc.invalidateQueries({ queryKey: ['dash-summary'] })
     },
   })
 
   const [editingProjectId, setEditingProjectId] = useState<number | null>(null)
-  const [editStatus, setEditStatus] = useState<Record<number, string>>({})
+  const [editProjectForm, setEditProjectForm] = useState<Record<number, { name: string; sample_target: number; country: string }>>({})
 
   const updateProjMut = useMutation({
-    mutationFn: ({ id, status }: { id: number; status: string }) => updateProject(id, { status }, token),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['dash-summary'] }),
+    mutationFn: ({ id, updates }: { id: number; updates: Record<string, unknown> }) =>
+      updateProject(id, updates, token),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['dash-summary'] }); setEditingProjectId(null) },
   })
 
   // ── Assignments ───────────────────────────────────────────────────────────────
@@ -278,6 +280,7 @@ export function AdminTab({ projectId }: Props) {
                 { key: 'email', label: 'Email', type: 'email' },
                 { key: 'password', label: 'Password', type: 'password' },
                 { key: 'full_name', label: 'Full Name' },
+                { key: 'country', label: 'Country' },
               ].map(f => (
                 <div key={f.key}>
                   <label className="label mb-1 block">{f.label}</label>
@@ -419,6 +422,7 @@ export function AdminTab({ projectId }: Props) {
                 { key: 'name', label: 'Name *' },
                 { key: 'job_number', label: 'Job Number' },
                 { key: 'client', label: 'Client' },
+                { key: 'country', label: 'Country' },
                 { key: 'sample_target', label: 'Sample Target', type: 'number' },
                 { key: 'start_date', label: 'Start Date', type: 'date' },
                 { key: 'end_date', label: 'End Date', type: 'date' },
@@ -461,36 +465,89 @@ export function AdminTab({ projectId }: Props) {
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-line text-muted">
-                    {['Name', 'Client', 'Job #', 'Target', 'Status', 'Actions'].map(h => (
+                    {['Name', 'Country', 'Client', 'Job #', 'Target', 'Status', 'Actions'].map(h => (
                       <th key={h} className="text-left py-1 pr-3">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {summary.map((p: ProjectSummary) => (
-                    <tr key={p.id} className="border-b border-line/30 hover:bg-surface2/50">
-                      <td className="py-1.5 pr-3 text-tx">{p.name}</td>
-                      <td className="py-1.5 pr-3 text-muted">{p.client ?? '—'}</td>
-                      <td className="py-1.5 pr-3 text-muted">{p.job_number ?? '—'}</td>
-                      <td className="py-1.5 pr-3 text-muted">{p.sample_target}</td>
-                      <td className="py-1.5 pr-3">
-                        <select
-                          defaultValue={p.status}
-                          onChange={e => updateProjMut.mutate({ id: p.id, status: e.target.value })}
-                          className="bg-surface border border-line rounded px-2 py-0.5 text-xs text-tx"
-                        >
-                          {['active', 'closed', 'archived'].map(s => <option key={s} value={s}>{s}</option>)}
-                        </select>
-                      </td>
-                      <td className="py-1.5 pr-3 text-muted">
-                        <button
-                          onClick={() => setAssignProjectId(p.id)}
-                          className="text-accent hover:underline"
-                        >
-                          Manage
-                        </button>
-                      </td>
-                    </tr>
+                    <React.Fragment key={p.id}>
+                      <tr className="border-b border-line/30 hover:bg-surface2/50">
+                        <td className="py-1.5 pr-3 text-tx font-medium">{p.name}</td>
+                        <td className="py-1.5 pr-3 text-muted">{(p as any).country ?? '—'}</td>
+                        <td className="py-1.5 pr-3 text-muted">{p.client ?? '—'}</td>
+                        <td className="py-1.5 pr-3 text-muted">{p.job_number ?? '—'}</td>
+                        <td className="py-1.5 pr-3 text-muted">{p.sample_target}</td>
+                        <td className="py-1.5 pr-3">
+                          <select
+                            defaultValue={p.status}
+                            onChange={e => updateProjMut.mutate({ id: p.id, updates: { status: e.target.value } })}
+                            className="bg-surface border border-line rounded px-2 py-0.5 text-xs text-tx"
+                          >
+                            {['active', 'closed', 'archived'].map(s => <option key={s} value={s}>{s}</option>)}
+                          </select>
+                        </td>
+                        <td className="py-1.5 pr-3 flex items-center gap-2">
+                          <button
+                            onClick={() => {
+                              setEditingProjectId(editingProjectId === p.id ? null : p.id)
+                              setEditProjectForm(f => ({
+                                ...f,
+                                [p.id]: { name: p.name, sample_target: p.sample_target, country: (p as any).country ?? '' }
+                              }))
+                            }}
+                            className="text-muted hover:text-tx"
+                            title="Edit name / target / country"
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            onClick={() => { setAssignProjectId(p.id); setSection('assignments') }}
+                            className="text-accent hover:underline"
+                          >
+                            Manage
+                          </button>
+                        </td>
+                      </tr>
+                      {editingProjectId === p.id && (
+                        <tr className="bg-surface2/40">
+                          <td colSpan={7} className="py-2 px-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <input
+                                type="text"
+                                value={editProjectForm[p.id]?.name ?? p.name}
+                                onChange={e => setEditProjectForm(f => ({ ...f, [p.id]: { ...f[p.id], name: e.target.value } }))}
+                                placeholder="Project name"
+                                className="bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-44"
+                              />
+                              <input
+                                type="number"
+                                value={editProjectForm[p.id]?.sample_target ?? p.sample_target}
+                                onChange={e => setEditProjectForm(f => ({ ...f, [p.id]: { ...f[p.id], sample_target: +e.target.value } }))}
+                                placeholder="Sample target"
+                                className="bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-28"
+                              />
+                              <input
+                                type="text"
+                                value={editProjectForm[p.id]?.country ?? ''}
+                                onChange={e => setEditProjectForm(f => ({ ...f, [p.id]: { ...f[p.id], country: e.target.value } }))}
+                                placeholder="Country"
+                                className="bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-28"
+                              />
+                              <button
+                                onClick={() => updateProjMut.mutate({ id: p.id, updates: editProjectForm[p.id] })}
+                                disabled={updateProjMut.isPending}
+                                className="btn-primary text-xs px-2 py-1"
+                              >
+                                Save
+                              </button>
+                              <button onClick={() => setEditingProjectId(null)} className="text-xs text-muted underline">Cancel</button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>

@@ -125,7 +125,7 @@ def _df_to_quality_records(df: pd.DataFrame, column_config: Optional[dict] = Non
 def list_projects(user: dict = Depends(get_current_user)):
     if not shared_db.db_available():
         raise HTTPException(status_code=503, detail="Database not available")
-    return shared_db.get_all_projects()
+    return shared_db.get_all_projects_for_user(user)
 
 
 @router.post("/projects")
@@ -156,18 +156,30 @@ async def save_qc_results(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    # Country access guard — non-admins may only save to their own country's projects
+    user_country = user.get("country") or ""
+    proj_country = project.get("country") or ""
+    if user["role"] != "admin" and user_country and proj_country and user_country != proj_country:
+        raise HTTPException(status_code=403, detail="You do not have access to this project")
+
     from job_store import file_store, job_store
     from core.loader import DataLoader
     from core.cleaner import DataCleaner
 
     file_path = await file_store.get(req.file_id)
     if file_path is None or not file_path.exists():
-        raise HTTPException(status_code=404, detail="File not found — it may have expired (1-hour limit)")
+        raise HTTPException(
+            status_code=404,
+            detail="Uploaded file not found — it may have expired (files are held for 1 hour). Re-upload and try again.",
+        )
 
     loop = asyncio.get_running_loop()
 
     def _load_map():
-        df = DataCleaner().clean(DataLoader().load(str(file_path)))
+        try:
+            df = DataCleaner().clean(DataLoader().load(str(file_path)))
+        except Exception as exc:
+            raise ValueError(f"Could not parse the uploaded file: {exc}") from exc
         recs = _df_to_quality_records(df, req.column_config)
         upper_cols = {str(c).strip().upper(): c for c in df.columns}
 
@@ -191,7 +203,12 @@ async def save_qc_results(
                             entry[key] = str(val).strip()
         return recs, enrich
 
-    records, interviewer_enrichment = await loop.run_in_executor(None, _load_map)
+    try:
+        records, interviewer_enrichment = await loop.run_in_executor(None, _load_map)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to process file: {exc}")
 
     # Overlay QC flags from the job results so dashboard shows real flag counts
     if req.job_id:
@@ -225,10 +242,13 @@ async def save_qc_results(
         except Exception:
             pass  # non-blocking — don't fail the save if job lookup fails
 
-    upload_id = shared_db.insert_quality_records(
-        project_id, user["id"], req.filename, records, req.wave_label
-    )
-    shared_db.lock_upload(upload_id)
+    try:
+        upload_id = shared_db.insert_quality_records(
+            project_id, user["id"], req.filename, records, req.wave_label
+        )
+        shared_db.lock_upload(upload_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save records to database: {exc}")
 
     if req.column_config:
         try:

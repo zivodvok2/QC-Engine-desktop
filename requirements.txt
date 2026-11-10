@@ -36,6 +36,12 @@ bcrypt>=4.0.0
 # Database
 psycopg2-binary>=2.9.0
 
+# SPSS .sav file support
+pyreadstat>=1.2.0
+
+# PowerPoint report export
+python-pptx>=0.6.23
+
 # Testing
 pytest>=8.0.0
 pypdf>=4.0.0

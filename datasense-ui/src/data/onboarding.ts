@@ -8,7 +8,7 @@ export interface OnboardingStep {
 export const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: 'welcome',
-    title: 'Welcome to SurveyGuard',
+    title: 'Welcome to QC Central',
     body: 'Start with Agentic Audit to review a questionnaire, captured dataset, and completed interview recordings together. Every semantic finding includes evidence and an independent verifier verdict.',
     icon: '👋',
   },
