@@ -1,7 +1,10 @@
 """
 Read/write access to the dashboard's database.
-Supports PostgreSQL (production) and SQLite (local demo via SQLITE_PATH env var
-or when DATABASE_URL is not set).
+Supports Microsoft SQL Server, PostgreSQL, and SQLite.
+
+  DATABASE_URL=mssql://user:pass@host/dbname   → SQL Server via pyodbc
+  DATABASE_URL=postgresql://...                → PostgreSQL via psycopg2
+  (not set)                                    → SQLite (local dev)
 """
 import json
 import os
@@ -11,6 +14,7 @@ from typing import Optional
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 _USE_SQLITE = not bool(DATABASE_URL)
+_USE_MSSQL  = DATABASE_URL.startswith("mssql://") or DATABASE_URL.startswith("mssql+")
 _SQLITE_PATH = os.environ.get("SQLITE_PATH", "qc_dashboard.db")
 
 # ── SQLite adapter ─────────────────────────────────────────────────────────────
@@ -120,8 +124,165 @@ class _PGConn:
         _get_pool().putconn(self._conn)
 
 
+# ── Microsoft SQL Server adapter ───────────────────────────────────────────────
+
+def _parse_mssql_url(url: str) -> str:
+    """Convert mssql://user:pass@host[,port]/db → pyodbc connection string.
+    Uses rfind('@') so passwords containing '@' are handled correctly.
+    """
+    scheme_end = url.index("://") + 3
+    rest = url[scheme_end:]           # user:pass@host[,port]/db
+    slash_pos = rest.index("/")
+    database = rest[slash_pos + 1:]
+    at_pos = rest[:slash_pos].rfind("@")  # last @ before the first /
+    credentials = rest[:at_pos]
+    host_part = rest[at_pos + 1 : slash_pos]
+    colon_pos = credentials.index(":")
+    user = credentials[:colon_pos]
+    password = credentials[colon_pos + 1:]
+    server = host_part  # already includes port if present, e.g. "localhost,1433"
+    import pyodbc
+    for driver in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"):
+        if driver in pyodbc.drivers():
+            return (
+                f"DRIVER={{{driver}}};SERVER={server};DATABASE={database};"
+                f"UID={user};PWD={password};TrustServerCertificate=yes;"
+            )
+    raise RuntimeError(
+        "No Microsoft ODBC driver found. Install 'ODBC Driver 18 for SQL Server'."
+    )
+
+
+def _pg_to_mssql(sql: str) -> tuple[str, str | None]:
+    """
+    Translate PostgreSQL-flavoured SQL to T-SQL.
+    Returns (translated_sql, output_col_or_None).
+    output_col is set when RETURNING was present so the caller can fetchone().
+    """
+    # Remove PostgreSQL type casts  ::type
+    sql = re.sub(r"::\w+", "", sql)
+
+    # SERIAL PRIMARY KEY → INT IDENTITY(1,1) PRIMARY KEY
+    sql = sql.replace("SERIAL PRIMARY KEY", "INT IDENTITY(1,1) PRIMARY KEY")
+
+    # NOW() → GETDATE()
+    sql = sql.replace("NOW()", "GETDATE()")
+
+    # ON CONFLICT DO NOTHING → strip (caller catches IntegrityError)
+    if "ON CONFLICT DO NOTHING" in sql:
+        sql = sql.replace(" ON CONFLICT DO NOTHING", "")
+        sql = re.sub(r"\bINSERT\s+INTO\b", "INSERT INTO", sql, count=1, flags=re.IGNORECASE)
+
+    # RETURNING col → OUTPUT INSERTED.col (before VALUES for INSERT)
+    output_col = None
+    ret = re.search(r"\bRETURNING\s+(\w+)\b", sql, re.IGNORECASE)
+    if ret:
+        output_col = ret.group(1)
+        sql = re.sub(r"\s*\bRETURNING\s+\w+\b", "", sql, flags=re.IGNORECASE)
+        sql = re.sub(r"\b(VALUES)\b", f"OUTPUT INSERTED.{output_col} \\1",
+                     sql, count=1, flags=re.IGNORECASE)
+
+    # CREATE TABLE IF NOT EXISTS name → IF OBJECT_ID guard
+    def _guard(m):
+        tbl = m.group(1)
+        return f"IF OBJECT_ID(N'dbo.{tbl}', N'U') IS NULL CREATE TABLE {tbl}"
+    sql = re.sub(r"\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)",
+                 _guard, sql, flags=re.IGNORECASE)
+
+    # LIMIT ? / LIMIT %s → OFFSET 0 ROWS FETCH FIRST ? ROWS ONLY
+    sql = re.sub(r"\bLIMIT\s+(?:\?|%s)", "OFFSET 0 ROWS FETCH FIRST ? ROWS ONLY", sql, flags=re.IGNORECASE)
+    # LIMIT <literal int>
+    sql = re.sub(r"\bLIMIT\s+(\d+)\b",
+                 lambda m: f"OFFSET 0 ROWS FETCH FIRST {m.group(1)} ROWS ONLY",
+                 sql, flags=re.IGNORECASE)
+
+    # %s → ?
+    sql = sql.replace("%s", "?")
+
+    return sql, output_col
+
+
+class _MSSQLCursor:
+    def __init__(self, cur, output_col: str | None = None, is_insert: bool = False):
+        self._cur = cur
+        self._output_col = output_col
+        self._is_insert = is_insert
+        self._lastrowid = None
+        if output_col and is_insert:
+            row = cur.fetchone()
+            self._lastrowid = row[0] if row else None
+
+    def fetchone(self):
+        if self._output_col and self._is_insert:
+            return {self._output_col: self._lastrowid} if self._lastrowid is not None else None
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in self._cur.description]
+        return dict(zip(cols, row))
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        if not rows:
+            return []
+        cols = [d[0] for d in self._cur.description]
+        return [dict(zip(cols, r)) for r in rows]
+
+
+_mssql_connection = None
+
+def _get_mssql_conn():
+    global _mssql_connection
+    if _mssql_connection is None:
+        import pyodbc
+        conn_str = _parse_mssql_url(DATABASE_URL)
+        _mssql_connection = pyodbc.connect(conn_str, autocommit=False)
+    return _mssql_connection
+
+
+class _MSSQLConn:
+    def __init__(self):
+        self._conn = _get_mssql_conn()
+
+    def execute(self, sql: str, params=None):
+        translated, output_col = _pg_to_mssql(sql)
+        is_insert = translated.strip().upper().startswith("INSERT")
+
+        # Expand ANY(?) → IN (?,?,...)
+        if params and "ANY(?)" in translated:
+            new_params = list(params)
+            for i, p in enumerate(new_params):
+                if isinstance(p, (list, tuple)):
+                    placeholders = ",".join(["?"] * len(p))
+                    translated = translated.replace("= ANY(?)", f"IN ({placeholders})", 1)
+                    new_params = new_params[:i] + list(p) + new_params[i + 1:]
+                    break
+            params = tuple(new_params)
+
+        cur = self._conn.cursor()
+        try:
+            cur.execute(translated, params or ())
+        except Exception as e:
+            # Swallow unique-constraint violations that came from stripped ON CONFLICT
+            import pyodbc
+            if isinstance(e, pyodbc.IntegrityError) and "2627" in str(e):
+                return _MSSQLCursor(cur)
+            raise
+        return _MSSQLCursor(cur, output_col, is_insert)
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        pass  # Reuse the global connection
+
+
 def get_conn():
-    return _SQLiteConn() if _USE_SQLITE else _PGConn()
+    if _USE_SQLITE:
+        return _SQLiteConn()
+    if _USE_MSSQL:
+        return _MSSQLConn()
+    return _PGConn()
 
 
 def db_available() -> bool:
@@ -132,6 +293,27 @@ def db_available() -> bool:
 
 def _safe_add_column(conn, table: str, column: str, col_type: str):
     """Add a column if it doesn't already exist. Safe to call repeatedly."""
+    if _USE_MSSQL:
+        # T-SQL: check INFORMATION_SCHEMA then alter
+        try:
+            cur = conn._conn.cursor()
+            cur.execute(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_NAME=? AND COLUMN_NAME=?",
+                (table, column),
+            )
+            if cur.fetchone()[0] == 0:
+                # Translate SQLite type hints to T-SQL
+                tsql_type = col_type.upper()
+                tsql_type = tsql_type.replace("TEXT", "NVARCHAR(MAX)")
+                tsql_type = re.sub(r"\bDEFAULT\b.*", "", tsql_type).strip()
+                cur.execute(f"ALTER TABLE dbo.{table} ADD [{column}] {tsql_type} NULL")
+                conn._conn.commit()
+        except Exception:
+            pass
+        return
+
+    # SQLite path
     existing = {row[1] for row in conn._conn.execute(f"PRAGMA table_info({table})").fetchall()}
     if column not in existing:
         try:
@@ -1067,9 +1249,15 @@ def init_tables():
         )""",
     ]
 
-    for sql in tables:
-        conn.execute(sql)
-    conn.commit()
+    if _USE_MSSQL:
+        # On SQL Server the full schema is created by the migration script
+        # (migrate_to_mssql.sql). Skipping DDL here avoids NVARCHAR(MAX) unique-
+        # index errors. We still run the additive column checks below.
+        pass
+    else:
+        for sql in tables:
+            conn.execute(sql)
+        conn.commit()
 
     # Additive migrations — safe to run repeatedly, cover DBs created before
     # any of the columns above were part of the initial CREATE TABLE.
