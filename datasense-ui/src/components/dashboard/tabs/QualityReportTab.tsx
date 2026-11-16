@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, Legend, PieChart, Pie, Cell,
@@ -7,11 +7,12 @@ import {
 import { Upload, Loader2, Download, Trash2 } from 'lucide-react'
 import { useAppStore } from '../../../store/appStore'
 import {
-  getQualityRecords, getUploadLog, deleteUpload,
+  getQualityRecords, getUploadLog, deleteUpload, uploadQualityReport, downloadTemplate,
   type QualityRecord, type UploadLogEntry,
 } from '../../../api/dashboard'
 import { saveQCResults, getProjects } from '../../../api/projects'
 import { FilterBar, useFilters, exportCSV, exportExcel, type FilterDef } from '../utils/tabUtils'
+import { useCanUpload } from '../../../hooks/useCanUpload'
 
 const C = {
   accent: '#00B5A3', critical: '#1B2A4A', warning: '#00B5A3',
@@ -21,14 +22,16 @@ const TooltipStyle = {
   contentStyle: { backgroundColor: C.surface2, border: `1px solid ${C.line}`, borderRadius: 6, color: C.tx },
   itemStyle: { color: C.tx }, labelStyle: { color: C.muted },
 }
-const UPLOAD_ROLES = new Set(['qc_executive', 'operations_manager', 'qc_officer'])
 
 interface Props { projectId: number }
 
 export function QualityReportTab({ projectId }: Props) {
-  const { authUser, authToken, fileId, filename } = useAppStore()
+  const { authToken, fileId, filename } = useAppStore()
   const token = authToken ?? ''
   const qc = useQueryClient()
+  const canUpload = useCanUpload(projectId)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [file, setFile] = useState<File | null>(null)
   const [waveLabel, setWaveLabel] = useState('')
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null)
   const [isExporting, setIsExporting] = useState(false)
@@ -46,7 +49,7 @@ export function QualityReportTab({ projectId }: Props) {
   const { data: projects = [] } = useQuery({
     queryKey: ['projects'],
     queryFn: () => getProjects(token),
-    enabled: !!token && !!authUser && UPLOAD_ROLES.has(authUser.role),
+    enabled: !!token && canUpload,
   })
 
   const saveMut = useMutation({
@@ -55,6 +58,20 @@ export function QualityReportTab({ projectId }: Props) {
       return saveQCResults(selectedProjectId ?? projectId, fileId, filename, token, waveLabel || undefined)
     },
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['dash-quality', projectId] })
+      qc.invalidateQueries({ queryKey: ['dash-upload-log', projectId] })
+      qc.invalidateQueries({ queryKey: ['dash-summary'] })
+    },
+  })
+  const uploadMut = useMutation({
+    mutationFn: () => {
+      if (!file) throw new Error('No file selected')
+      return uploadQualityReport(projectId, file, token, waveLabel || undefined)
+    },
+    onSuccess: () => {
+      setFile(null)
+      setWaveLabel('')
+      if (fileRef.current) fileRef.current.value = ''
       qc.invalidateQueries({ queryKey: ['dash-quality', projectId] })
       qc.invalidateQueries({ queryKey: ['dash-upload-log', projectId] })
       qc.invalidateQueries({ queryKey: ['dash-summary'] })
@@ -119,7 +136,6 @@ export function QualityReportTab({ projectId }: Props) {
   const dayData = Object.entries(byDay).sort(([a], [b]) => a.localeCompare(b))
     .map(([date, count]) => ({ date, count }))
 
-  const canUpload = authUser && UPLOAD_ROLES.has(authUser.role)
   const qcReady = !!fileId
   const qrLogs = uploadLog.filter((u: UploadLogEntry) => u.report_type === 'quality_report')
 
@@ -135,6 +151,35 @@ export function QualityReportTab({ projectId }: Props) {
 
   return (
     <div className="space-y-6">
+      {canUpload && (
+        <div className="card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="label">Upload Quality Report Data (Excel)</p>
+            <button onClick={() => downloadTemplate('quality_report', token)} className="btn-ghost flex items-center gap-1.5 text-xs">
+              <Download size={12} /> Download template
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-3 items-end">
+            <div>
+              <label className="label mb-1 block">File</label>
+              <input ref={fileRef} type="file" accept=".xlsx,.xls"
+                onChange={e => setFile(e.target.files?.[0] ?? null)}
+                className="text-sm text-tx file:mr-2 file:py-1 file:px-3 file:rounded file:border-0 file:text-xs file:bg-surface2 file:text-tx hover:file:bg-line" />
+            </div>
+            <div>
+              <label className="label mb-1 block">Wave Label</label>
+              <input value={waveLabel} onChange={e => setWaveLabel(e.target.value)} placeholder="e.g. Wave 1"
+                className="bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx placeholder:text-muted w-40" />
+            </div>
+            <button onClick={() => uploadMut.mutate()} disabled={!file || uploadMut.isPending} className="btn-primary flex items-center gap-2">
+              {uploadMut.isPending ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Upload
+            </button>
+            {uploadMut.isSuccess && <span className="text-xs text-accent">Uploaded!</span>}
+            {uploadMut.isError && <span className="text-xs text-critical">{String(uploadMut.error)}</span>}
+          </div>
+        </div>
+      )}
+
       {canUpload && qcReady && (
         <div className="card p-4 space-y-3">
           <p className="label">Save QC Results from Current File</p>

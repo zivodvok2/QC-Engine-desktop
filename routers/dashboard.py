@@ -239,6 +239,48 @@ class ManualListenInBody(BaseModel):
     action_taken: Optional[str] = None
 
 
+def _normalise_quality_report(df: pd.DataFrame) -> list:
+    """Normalise a quality-report Excel upload to snake_case column names."""
+    df.columns = [str(c).strip().lower().replace(" ", "_") for c in df.columns]
+    rename = {
+        "instance_id": "instance_id",
+        "interviewer_id": "interviewer_id",
+        "interviewer_name": "interviewer_name",
+        "supervisor": "supervisor",
+        "interview_date": "interview_date",
+        "start_time": "start_time",
+        "end_time": "end_time",
+        "duration_minutes": "duration_minutes",
+        "duration_validation": "duration_validation",
+        "duration_flag": "duration_flag",
+        "straight_lining": "straight_lining",
+        "long_pause": "long_pause",
+        "gps_status": "gps_status",
+        "phone_present": "phone_present",
+        "audio_present": "audio_present",
+        "region": "region",
+        "location": "location",
+        "sample_point_id": "sample_point_id",
+        "approval_status": "approval_status",
+        "qc_comments": "qc_comments",
+    }
+    df = df.rename(columns=rename)
+    if "interview_date" in df.columns:
+        df["interview_date"] = pd.to_datetime(df["interview_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    if "duration_minutes" in df.columns:
+        df["duration_minutes"] = pd.to_numeric(df["duration_minutes"], errors="coerce")
+    records = []
+    for _, row in df.iterrows():
+        rec = {}
+        for col in df.columns:
+            v = row[col]
+            if hasattr(v, "item"):
+                v = v.item()
+            rec[col] = None if (v != v) else v
+        records.append(rec)
+    return records
+
+
 # ── Summary & Activity ─────────────────────────────────────────────────────────
 
 @router.get("/summary")
@@ -381,6 +423,32 @@ def add_manual_listen_in(
         action_taken=body.action_taken,
     )
     return {"status": "ok"}
+
+
+@router.post("/projects/{project_id}/quality-report")
+async def upload_quality_report(
+    project_id: int,
+    file: UploadFile = File(...),
+    wave_label: Optional[str] = Form(None),
+    user: dict = Depends(get_current_user),
+):
+    _require_db()
+    _require_upload(user)
+    project = shared_db.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    content = await file.read()
+    try:
+        df = pd.read_excel(io.BytesIO(content))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read Excel file: {e}")
+
+    records = _normalise_quality_report(df)
+    uid = shared_db.insert_quality_records(
+        project_id, user["id"], file.filename or "upload.xlsx", records, wave_label
+    )
+    return {"status": "ok", "upload_id": uid, "row_count": len(records)}
 
 
 @router.post("/projects/{project_id}/performance")
@@ -811,6 +879,24 @@ def download_template(
     }
 
     TEMPLATES.update({
+        "data": {
+            "filename": "survey_data_template.xlsx",
+            "columns": [
+                "respondent_id", "interviewer_id", "supervisor",
+                "interview_date", "duration_minutes", "consent",
+                "age", "gender", "region", "phone", "email",
+                "Q1", "Q2", "Q3", "Q4", "Q5", "open_ended",
+            ],
+            "example": {
+                "respondent_id": "10001", "interviewer_id": "INT001",
+                "supervisor": "Jane Mwangi", "interview_date": "2026-01-15",
+                "duration_minutes": 35, "consent": "Yes",
+                "age": 34, "gender": "Female", "region": "Nairobi",
+                "phone": "0712345678", "email": "resp@example.com",
+                "Q1": 4, "Q2": 3, "Q3": 5, "Q4": 2, "Q5": 4,
+                "open_ended": "The service was satisfactory overall.",
+            },
+        },
         "performance": {
             "filename": "performance_template.xlsx",
             "columns": ["Login", "Management Region", "Interview completes", "Follow-Ups completes",

@@ -10,6 +10,7 @@ import {
   type PerformanceRecord, type UploadLogEntry,
 } from '../../../api/dashboard'
 import { FilterBar, useFilters, exportCSV, exportExcel, type FilterDef } from '../utils/tabUtils'
+import { useCanUpload } from '../../../hooks/useCanUpload'
 
 const C = {
   accent: '#00B5A3', critical: '#1B2A4A', muted: '#6B7280',
@@ -19,13 +20,13 @@ const TooltipStyle = {
   contentStyle: { backgroundColor: C.surface2, border: `1px solid ${C.line}`, borderRadius: 6, color: C.tx },
   itemStyle: { color: C.tx }, labelStyle: { color: C.muted },
 }
-const UPLOAD_ROLES = new Set(['qc_executive', 'operations_manager', 'qc_officer'])
 
 interface Props { projectId: number }
 
 export function PerformanceTab({ projectId }: Props) {
-  const { authUser, authToken } = useAppStore()
+  const { authToken } = useAppStore()
   const token = authToken ?? ''
+  const canUpload = useCanUpload(projectId)
   const qc = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const [waveLabel, setWaveLabel] = useState('')
@@ -64,7 +65,6 @@ export function PerformanceTab({ projectId }: Props) {
     },
   })
 
-  const canUpload = authUser && UPLOAD_ROLES.has(authUser.role)
   const perfLogs = uploadLog.filter((u: UploadLogEntry) => u.report_type === 'performance')
 
   const { filters, filtered, activeCount, setFilter, clearFilters, uniqueVals } = useFilters(

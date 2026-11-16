@@ -10,6 +10,7 @@ import {
   type BackcheckRecord, type UploadLogEntry,
 } from '../../../api/dashboard'
 import { FilterBar, useFilters, exportCSV, exportExcel, type FilterDef } from '../utils/tabUtils'
+import { useCanUpload } from '../../../hooks/useCanUpload'
 
 const C = {
   accent: '#00B5A3', critical: '#1B2A4A', warning: '#00B5A3', info: '#1B2A4A',
@@ -19,7 +20,6 @@ const TooltipStyle = {
   contentStyle: { backgroundColor: C.surface2, border: `1px solid ${C.line}`, borderRadius: 6, color: C.tx },
   itemStyle: { color: C.tx }, labelStyle: { color: C.muted },
 }
-const UPLOAD_ROLES = new Set(['qc_executive', 'operations_manager', 'qc_officer'])
 
 const BACKCHECK_ERRORS: Record<string, string> = {
   error_01: 'Fraudulent', error_02: 'Diff respondent', error_03: 'Wrong quotas',
@@ -32,9 +32,10 @@ const BACKCHECK_ERRORS: Record<string, string> = {
 interface Props { projectId: number; target?: number }
 
 export function BackcheckTab({ projectId, target = 0.20 }: Props) {
-  const { authUser, authToken } = useAppStore()
+  const { authToken } = useAppStore()
   const token = authToken ?? ''
   const qc = useQueryClient()
+  const canUpload = useCanUpload(projectId)
   const fileRef = useRef<HTMLInputElement>(null)
   const [waveLabel, setWaveLabel] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -72,7 +73,6 @@ export function BackcheckTab({ projectId, target = 0.20 }: Props) {
     },
   })
 
-  const canUpload = authUser && UPLOAD_ROLES.has(authUser.role)
   const bcLogs = uploadLog.filter((u: UploadLogEntry) => u.report_type === 'backcheck')
 
   // Unique wave labels from upload log

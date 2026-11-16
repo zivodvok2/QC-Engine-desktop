@@ -2,9 +2,10 @@ import React, { useState, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { UserPlus, Loader2, Trash2, UserCheck, UserX, Plus, Search, Upload, Lock } from 'lucide-react'
 import { useAppStore } from '../../../store/appStore'
+import { SSA_COUNTRIES } from '../../../constants/countries'
 import {
   getDashboardUsers, createDashboardUser, updateUserRole, toggleUserActive,
-  deleteUser, changeUserPassword,
+  deleteUser, changeUserPassword, updateUserCountry,
   createProjectFull, updateProject, getProjectAssignees, assignUser, removeAssignee,
   deleteUpload, getAllUploads, getDashboardSummary,
   getSupervisors, createSupervisor, deleteSupervisor,
@@ -14,6 +15,31 @@ import {
 } from '../../../api/dashboard'
 
 const ROLES = ['admin', 'qc_executive', 'operations_manager', 'qc_officer', 'project_manager', 'researcher', 'management', 'other']
+
+const REGIONS = ['East Africa', 'West Africa', 'Southern Africa'] as const
+
+function CountrySelect({ value, onChange, autoFocus, size = 'md' }: {
+  value: string
+  onChange: (v: string) => void
+  autoFocus?: boolean
+  size?: 'sm' | 'md'
+}) {
+  const cls = size === 'sm'
+    ? 'bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-36'
+    : 'w-full bg-surface2 border border-line rounded-lg px-3 py-2 text-sm text-tx'
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} autoFocus={autoFocus} className={cls}>
+      <option value="">— select country —</option>
+      {REGIONS.map(region => (
+        <optgroup key={region} label={region}>
+          {SSA_COUNTRIES.filter(c => c.region === region).map(c => (
+            <option key={c.label} value={c.label}>{c.label}</option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
+  )
+}
 
 type AdminSection = 'users' | 'projects' | 'assignments' | 'uploads' | 'supervisors' | 'interviewers'
 
@@ -63,6 +89,18 @@ export function AdminTab({ projectId }: Props) {
     mutationFn: ({ userId, password }: { userId: number; password: string }) =>
       changeUserPassword(userId, password, token),
     onSuccess: () => { setChangePwUserId(null); setNewPw('') },
+  })
+
+  const [editCountryUserId, setEditCountryUserId] = useState<number | null>(null)
+  const [editCountryValue, setEditCountryValue] = useState('')
+  const updateCountryMut = useMutation({
+    mutationFn: ({ userId, country }: { userId: number; country: string }) =>
+      updateUserCountry(userId, country, token),
+    onSuccess: () => {
+      setEditCountryUserId(null)
+      setEditCountryValue('')
+      qc.invalidateQueries({ queryKey: ['dash-users'] })
+    },
   })
 
   // ── Projects ─────────────────────────────────────────────────────────────────
@@ -280,7 +318,6 @@ export function AdminTab({ projectId }: Props) {
                 { key: 'email', label: 'Email', type: 'email' },
                 { key: 'password', label: 'Password', type: 'password' },
                 { key: 'full_name', label: 'Full Name' },
-                { key: 'country', label: 'Country' },
               ].map(f => (
                 <div key={f.key}>
                   <label className="label mb-1 block">{f.label}</label>
@@ -292,6 +329,13 @@ export function AdminTab({ projectId }: Props) {
                   />
                 </div>
               ))}
+              <div>
+                <label className="label mb-1 block">Country</label>
+                <CountrySelect
+                  value={newUser.country}
+                  onChange={v => setNewUser(s => ({ ...s, country: v }))}
+                />
+              </div>
               <div>
                 <label className="label mb-1 block">Role</label>
                 <select
@@ -327,7 +371,7 @@ export function AdminTab({ projectId }: Props) {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-line text-muted">
-                      {['Name', 'Email', 'Role', 'Active', 'Actions'].map(h => (
+                      {['Name', 'Email', 'Country', 'Role', 'Active', 'Actions'].map(h => (
                         <th key={h} className="text-left py-1 pr-3">{h}</th>
                       ))}
                     </tr>
@@ -338,6 +382,19 @@ export function AdminTab({ projectId }: Props) {
                         <tr className="border-b border-line/30 hover:bg-surface2/50">
                           <td className="py-1.5 pr-3 text-tx">{u.full_name}</td>
                           <td className="py-1.5 pr-3 text-muted">{u.email}</td>
+                          <td className="py-1.5 pr-3">
+                            <button
+                              onClick={() => {
+                                setEditCountryUserId(editCountryUserId === u.id ? null : u.id)
+                                setEditCountryValue((u as any).country ?? '')
+                                setChangePwUserId(null)
+                              }}
+                              className="text-xs text-muted hover:text-tx border border-dashed border-line rounded px-2 py-0.5 min-w-[72px] text-left"
+                              title="Edit country"
+                            >
+                              {(u as any).country || <span className="italic text-muted/50">set…</span>}
+                            </button>
+                          </td>
                           <td className="py-1.5 pr-3">
                             <select
                               defaultValue={u.role}
@@ -361,7 +418,7 @@ export function AdminTab({ projectId }: Props) {
                               {u.is_active ? <UserX size={13} /> : <UserCheck size={13} />}
                             </button>
                             <button
-                              onClick={() => { setChangePwUserId(changePwUserId === u.id ? null : u.id); setNewPw('') }}
+                              onClick={() => { setChangePwUserId(changePwUserId === u.id ? null : u.id); setNewPw(''); setEditCountryUserId(null) }}
                               className="p-1 text-muted hover:text-accent transition-colors"
                               title="Change password"
                             >
@@ -376,9 +433,31 @@ export function AdminTab({ projectId }: Props) {
                             </button>
                           </td>
                         </tr>
+                        {editCountryUserId === u.id && (
+                          <tr className="bg-surface2/40">
+                            <td colSpan={6} className="py-2 px-2">
+                              <div className="flex items-center gap-2">
+                                <CountrySelect
+                                  value={editCountryValue}
+                                  onChange={setEditCountryValue}
+                                  autoFocus
+                                />
+                                <button
+                                  onClick={() => updateCountryMut.mutate({ userId: u.id, country: editCountryValue })}
+                                  disabled={updateCountryMut.isPending}
+                                  className="btn-primary text-xs px-2 py-1"
+                                >
+                                  {updateCountryMut.isPending ? <Loader2 size={12} className="animate-spin" /> : 'Save'}
+                                </button>
+                                <button onClick={() => { setEditCountryUserId(null); setEditCountryValue('') }} className="text-xs text-muted underline">Cancel</button>
+                                {updateCountryMut.isError && <span className="text-xs text-critical">{String(updateCountryMut.error)}</span>}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
                         {changePwUserId === u.id && (
                           <tr className="bg-surface2/40">
-                            <td colSpan={5} className="py-2 px-2">
+                            <td colSpan={6} className="py-2 px-2">
                               <div className="flex items-center gap-2">
                                 <input
                                   type="password"
@@ -422,7 +501,6 @@ export function AdminTab({ projectId }: Props) {
                 { key: 'name', label: 'Name *' },
                 { key: 'job_number', label: 'Job Number' },
                 { key: 'client', label: 'Client' },
-                { key: 'country', label: 'Country' },
                 { key: 'sample_target', label: 'Sample Target', type: 'number' },
                 { key: 'start_date', label: 'Start Date', type: 'date' },
                 { key: 'end_date', label: 'End Date', type: 'date' },
@@ -443,6 +521,13 @@ export function AdminTab({ projectId }: Props) {
                   />
                 </div>
               ))}
+              <div>
+                <label className="label mb-1 block">Country</label>
+                <CountrySelect
+                  value={newProject.country}
+                  onChange={v => setNewProject(s => ({ ...s, country: v }))}
+                />
+              </div>
             </div>
             <div className="flex items-center gap-3">
               <button
@@ -528,12 +613,10 @@ export function AdminTab({ projectId }: Props) {
                                 placeholder="Sample target"
                                 className="bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-28"
                               />
-                              <input
-                                type="text"
+                              <CountrySelect
                                 value={editProjectForm[p.id]?.country ?? ''}
-                                onChange={e => setEditProjectForm(f => ({ ...f, [p.id]: { ...f[p.id], country: e.target.value } }))}
-                                placeholder="Country"
-                                className="bg-surface border border-line rounded px-2 py-1 text-xs text-tx w-28"
+                                onChange={v => setEditProjectForm(f => ({ ...f, [p.id]: { ...f[p.id], country: v } }))}
+                                size="sm"
                               />
                               <button
                                 onClick={() => updateProjMut.mutate({ id: p.id, updates: editProjectForm[p.id] })}
