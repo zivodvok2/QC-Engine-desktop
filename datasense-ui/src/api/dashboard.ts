@@ -335,6 +335,21 @@ export async function getAllUploads(token: string): Promise<UploadLogEntry[]> {
   return data
 }
 
+export async function uploadQualityReport(
+  projectId: number,
+  file: File,
+  token: string,
+  waveLabel?: string,
+): Promise<{ upload_id: string; row_count: number }> {
+  const fd = new FormData()
+  fd.append('file', file)
+  if (waveLabel) fd.append('wave_label', waveLabel)
+  const { data } = await client.post(`/api/dashboard/projects/${projectId}/quality-report`, fd, {
+    headers: { ...authHeader(token), 'Content-Type': 'multipart/form-data' },
+  })
+  return data
+}
+
 export async function uploadBackcheck(
   projectId: number,
   file: File,
@@ -679,7 +694,7 @@ export function getTemplateUrl(type: 'backcheck' | 'listen_in' | 'quality_report
 }
 
 export async function downloadTemplate(
-  type: 'backcheck' | 'listen_in' | 'quality_report' | 'performance' | 'timing' | 'cancelled',
+  type: 'backcheck' | 'listen_in' | 'quality_report' | 'performance' | 'timing' | 'cancelled' | 'data',
   token: string,
 ): Promise<void> {
   const { data } = await client.get(`/api/dashboard/templates/${type}`, {
@@ -693,6 +708,7 @@ export async function downloadTemplate(
     performance: 'performance_template.xlsx',
     timing: 'timing_template.xlsx',
     cancelled: 'cancelled_template.xlsx',
+    data: 'survey_data_template.xlsx',
   }
   const url = URL.createObjectURL(new Blob([data]))
   const a = document.createElement('a')

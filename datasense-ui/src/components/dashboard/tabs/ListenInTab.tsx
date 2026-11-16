@@ -11,6 +11,7 @@ import {
   type ListenInRecord,
 } from '../../../api/dashboard'
 import { FilterBar, useFilters, exportCSV, exportExcel, type FilterDef } from '../utils/tabUtils'
+import { useCanUpload } from '../../../hooks/useCanUpload'
 
 const C = {
   accent: '#00B5A3', critical: '#1B2A4A', warning: '#00B5A3', info: '#1B2A4A',
@@ -18,7 +19,6 @@ const C = {
   line: '#E2E6ED', tx: '#1B2A4A',
 }
 const PALETTE = ['#00B5A3', '#1B2A4A', '#00B5A3', '#1B2A4A', '#00B5A3', '#1B2A4A', '#00B5A3', '#1B2A4A']
-const UPLOAD_ROLES = new Set(['qc_executive', 'operations_manager', 'qc_officer'])
 
 const TooltipStyle = {
   contentStyle: { backgroundColor: C.surface2, border: `1px solid ${C.line}`, borderRadius: 6, color: C.tx },
@@ -29,8 +29,9 @@ const TooltipStyle = {
 interface Props { projectId: number; target?: number }
 
 export function ListenInTab({ projectId, target = 0.10 }: Props) {
-  const { authUser, authToken } = useAppStore()
+  const { authToken } = useAppStore()
   const token = authToken ?? ''
+  const canUpload = useCanUpload(projectId)
   const qc = useQueryClient()
 
   const fileRef = useRef<HTMLInputElement>(null)
@@ -95,8 +96,6 @@ export function ListenInTab({ projectId, target = 0.10 }: Props) {
       qc.invalidateQueries({ queryKey: ['dash-summary'] })
     },
   })
-
-  const canUpload = authUser && UPLOAD_ROLES.has(authUser.role)
 
   const { filters, filtered, activeCount, setFilter, clearFilters, uniqueVals } = useFilters(
     records as Record<string, unknown>[],

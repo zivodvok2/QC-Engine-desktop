@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Play, CheckCircle2, ArrowRight, RotateCcw, AlertCircle } from 'lucide-react'
+import { Loader2, Play, CheckCircle2, ArrowRight, RotateCcw, AlertCircle, Download } from 'lucide-react'
 import { useAppStore } from '../../../store/appStore'
 import { useQCRun } from '../../../hooks/useQCRun'
 import { FileUpload } from '../../upload/FileUpload'
 import { saveQCResults } from '../../../api/projects'
+import { downloadTemplate } from '../../../api/dashboard'
 
-const UPLOAD_ROLES = new Set(['qc_executive', 'operations_manager', 'qc_officer'])
+const UPLOAD_ROLES = new Set(['admin', 'qc_executive', 'operations_manager', 'qc_officer'])
 
 interface Props {
   projectId: number
@@ -60,7 +61,20 @@ export function DataTab({ projectId, onViewResults }: Props) {
 
   return (
     <div className="space-y-4">
-      {!fileId && <FileUpload />}
+      {!fileId && (
+        <>
+          <FileUpload />
+          <div className="flex justify-end">
+            <button
+              onClick={() => downloadTemplate('data', token)}
+              className="btn-ghost flex items-center gap-1.5 text-xs"
+              title="Download a sample template with the expected column format"
+            >
+              <Download size={12} /> Download data template
+            </button>
+          </div>
+        </>
+      )}
 
       {fileId && jobStatus === 'idle' && (
         <div className="card p-4 flex items-center justify-between gap-3">
