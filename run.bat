@@ -1,4 +1,5 @@
 @echo off
+setlocal enabledelayedexpansion
 title QC Central - Starting...
 echo ============================================
 echo  QC Central  ^|  Ipsos
@@ -9,7 +10,8 @@ cd /d "%~dp0"
 REM ── Load .env first so DATABASE_URL can be set there ─────────────────
 if exist ".env" (
     for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
-        if not "%%A"=="" if not "%%A:~0,1%"=="#" set "%%A=%%B"
+        set "_key=%%A"
+        if not "!_key!"=="" if not "!_key:~0,1!"=="#" set "%%A=%%B"
     )
 )
 
