@@ -1,26 +1,20 @@
 """
-Read/write access to the dashboard's database.
-Supports Microsoft SQL Server, PostgreSQL, and SQLite.
-
-  DATABASE_URL=mssql://user:pass@host/dbname   → SQL Server via pyodbc
-  DATABASE_URL=postgresql://...                → PostgreSQL via psycopg2
-  (not set)                                    → SQLite (local dev)
+SQLite database access for the QC Dashboard.
+Database file: qc_dashboard.db (or SQLITE_PATH env var)
 """
 import json
 import os
 import re
+import sqlite3
 import uuid
 from typing import Optional
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
-_USE_SQLITE = not bool(DATABASE_URL)
-_USE_MSSQL  = DATABASE_URL.startswith("mssql://") or DATABASE_URL.startswith("mssql+")
 _SQLITE_PATH = os.environ.get("SQLITE_PATH", "qc_dashboard.db")
 
-# ── SQLite adapter ─────────────────────────────────────────────────────────────
+
+# ── SQL translation helpers ────────────────────────────────────────────────────
 
 def _pg_to_sqlite(sql: str) -> str:
-    """Translate PostgreSQL SQL syntax to SQLite."""
     sql = sql.replace("%s", "?")
     sql = re.sub(r"::\w+", "", sql)
     sql = sql.replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
@@ -33,7 +27,7 @@ def _pg_to_sqlite(sql: str) -> str:
 
 
 class _SQLiteCursor:
-    def __init__(self, cur: "sqlite3.Cursor", is_insert: bool = False):
+    def __init__(self, cur: sqlite3.Cursor, is_insert: bool = False):
         self._cur = cur
         self._lastrowid = cur.lastrowid
         self._is_insert = is_insert
@@ -51,15 +45,47 @@ class _SQLiteCursor:
         return [dict(r) for r in self._cur.fetchall()]
 
 
-_sqlite_connection = None
+# ── Connection management ──────────────────────────────────────────────────────
 
-def _get_sqlite_conn():
+_sqlite_connection: Optional[sqlite3.Connection] = None
+
+
+def _get_sqlite_conn() -> sqlite3.Connection:
     global _sqlite_connection
-    if _sqlite_connection is None:
-        import sqlite3
-        _sqlite_connection = sqlite3.connect(_SQLITE_PATH, check_same_thread=False)
-        _sqlite_connection.row_factory = sqlite3.Row
-        _sqlite_connection.execute("PRAGMA journal_mode=WAL")
+    if _sqlite_connection is not None:
+        return _sqlite_connection
+    conn = sqlite3.connect(_SQLITE_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    except sqlite3.DatabaseError as exc:
+        # Try to drop only the corrupted table, preserving all other data
+        match = re.search(r"\((\w+)\)", str(exc))
+        if match:
+            bad_table = match.group(1)
+            try:
+                conn.execute(f"DROP TABLE IF EXISTS [{bad_table}]")
+                conn.commit()
+            except Exception:
+                pass
+        # If sqlite_master is still unreadable, back up then recreate
+        try:
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+        except sqlite3.DatabaseError:
+            conn.close()
+            import shutil as _shutil
+            backup = _SQLITE_PATH + ".bak"
+            if not os.path.exists(backup):
+                _shutil.copy2(_SQLITE_PATH, backup)
+            for suffix in ("", "-shm", "-wal"):
+                path = _SQLITE_PATH + suffix
+                if os.path.exists(path):
+                    os.remove(path)
+            conn = sqlite3.connect(_SQLITE_PATH, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+    _sqlite_connection = conn
     return _sqlite_connection
 
 
@@ -70,7 +96,6 @@ class _SQLiteConn:
     def execute(self, sql: str, params=None):
         adapted = _pg_to_sqlite(sql)
         is_insert = adapted.strip().upper().startswith("INSERT")
-        # Expand ANY(?) → IN (?,?,...)
         if params and "ANY(?)" in adapted:
             new_params = list(params)
             for i, p in enumerate(new_params):
@@ -91,198 +116,8 @@ class _SQLiteConn:
         pass  # Reuse the global connection
 
 
-# ── PostgreSQL adapter ─────────────────────────────────────────────────────────
-
-if not _USE_SQLITE:
-    import psycopg2
-    import psycopg2.errors
-    import psycopg2.extras
-    from psycopg2 import pool as pg_pool
-
-    _pool: "pg_pool.ThreadedConnectionPool | None" = None
-
-    def _get_pool() -> "pg_pool.ThreadedConnectionPool":
-        global _pool
-        if _pool is None:
-            _pool = pg_pool.ThreadedConnectionPool(1, 10, DATABASE_URL)
-        return _pool
-
-
-class _PGConn:
-    def __init__(self):
-        self._conn = _get_pool().getconn()
-
-    def execute(self, sql: str, params=None):
-        cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        cur.execute(sql, params)
-        return cur
-
-    def commit(self):
-        self._conn.commit()
-
-    def close(self):
-        _get_pool().putconn(self._conn)
-
-
-# ── Microsoft SQL Server adapter ───────────────────────────────────────────────
-
-def _parse_mssql_url(url: str) -> str:
-    """Convert mssql://user:pass@host[,port]/db → pyodbc connection string.
-    Uses rfind('@') so passwords containing '@' are handled correctly.
-    """
-    scheme_end = url.index("://") + 3
-    rest = url[scheme_end:]           # user:pass@host[,port]/db
-    slash_pos = rest.index("/")
-    database = rest[slash_pos + 1:]
-    at_pos = rest[:slash_pos].rfind("@")  # last @ before the first /
-    credentials = rest[:at_pos]
-    host_part = rest[at_pos + 1 : slash_pos]
-    colon_pos = credentials.index(":")
-    user = credentials[:colon_pos]
-    password = credentials[colon_pos + 1:]
-    server = host_part  # already includes port if present, e.g. "localhost,1433"
-    import pyodbc
-    for driver in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"):
-        if driver in pyodbc.drivers():
-            return (
-                f"DRIVER={{{driver}}};SERVER={server};DATABASE={database};"
-                f"UID={user};PWD={password};TrustServerCertificate=yes;"
-            )
-    raise RuntimeError(
-        "No Microsoft ODBC driver found. Install 'ODBC Driver 18 for SQL Server'."
-    )
-
-
-def _pg_to_mssql(sql: str) -> tuple[str, str | None]:
-    """
-    Translate PostgreSQL-flavoured SQL to T-SQL.
-    Returns (translated_sql, output_col_or_None).
-    output_col is set when RETURNING was present so the caller can fetchone().
-    """
-    # Remove PostgreSQL type casts  ::type
-    sql = re.sub(r"::\w+", "", sql)
-
-    # SERIAL PRIMARY KEY → INT IDENTITY(1,1) PRIMARY KEY
-    sql = sql.replace("SERIAL PRIMARY KEY", "INT IDENTITY(1,1) PRIMARY KEY")
-
-    # NOW() → GETDATE()
-    sql = sql.replace("NOW()", "GETDATE()")
-
-    # ON CONFLICT DO NOTHING → strip (caller catches IntegrityError)
-    if "ON CONFLICT DO NOTHING" in sql:
-        sql = sql.replace(" ON CONFLICT DO NOTHING", "")
-        sql = re.sub(r"\bINSERT\s+INTO\b", "INSERT INTO", sql, count=1, flags=re.IGNORECASE)
-
-    # RETURNING col → OUTPUT INSERTED.col (before VALUES for INSERT)
-    output_col = None
-    ret = re.search(r"\bRETURNING\s+(\w+)\b", sql, re.IGNORECASE)
-    if ret:
-        output_col = ret.group(1)
-        sql = re.sub(r"\s*\bRETURNING\s+\w+\b", "", sql, flags=re.IGNORECASE)
-        sql = re.sub(r"\b(VALUES)\b", f"OUTPUT INSERTED.{output_col} \\1",
-                     sql, count=1, flags=re.IGNORECASE)
-
-    # CREATE TABLE IF NOT EXISTS name → IF OBJECT_ID guard
-    def _guard(m):
-        tbl = m.group(1)
-        return f"IF OBJECT_ID(N'dbo.{tbl}', N'U') IS NULL CREATE TABLE {tbl}"
-    sql = re.sub(r"\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)",
-                 _guard, sql, flags=re.IGNORECASE)
-
-    # LIMIT ? / LIMIT %s → OFFSET 0 ROWS FETCH FIRST ? ROWS ONLY
-    sql = re.sub(r"\bLIMIT\s+(?:\?|%s)", "OFFSET 0 ROWS FETCH FIRST ? ROWS ONLY", sql, flags=re.IGNORECASE)
-    # LIMIT <literal int>
-    sql = re.sub(r"\bLIMIT\s+(\d+)\b",
-                 lambda m: f"OFFSET 0 ROWS FETCH FIRST {m.group(1)} ROWS ONLY",
-                 sql, flags=re.IGNORECASE)
-
-    # %s → ?
-    sql = sql.replace("%s", "?")
-
-    return sql, output_col
-
-
-class _MSSQLCursor:
-    def __init__(self, cur, output_col: str | None = None, is_insert: bool = False):
-        self._cur = cur
-        self._output_col = output_col
-        self._is_insert = is_insert
-        self._lastrowid = None
-        if output_col and is_insert:
-            row = cur.fetchone()
-            self._lastrowid = row[0] if row else None
-
-    def fetchone(self):
-        if self._output_col and self._is_insert:
-            return {self._output_col: self._lastrowid} if self._lastrowid is not None else None
-        row = self._cur.fetchone()
-        if row is None:
-            return None
-        cols = [d[0] for d in self._cur.description]
-        return dict(zip(cols, row))
-
-    def fetchall(self):
-        rows = self._cur.fetchall()
-        if not rows:
-            return []
-        cols = [d[0] for d in self._cur.description]
-        return [dict(zip(cols, r)) for r in rows]
-
-
-_mssql_connection = None
-
-def _get_mssql_conn():
-    global _mssql_connection
-    if _mssql_connection is None:
-        import pyodbc
-        conn_str = _parse_mssql_url(DATABASE_URL)
-        _mssql_connection = pyodbc.connect(conn_str, autocommit=False)
-    return _mssql_connection
-
-
-class _MSSQLConn:
-    def __init__(self):
-        self._conn = _get_mssql_conn()
-
-    def execute(self, sql: str, params=None):
-        translated, output_col = _pg_to_mssql(sql)
-        is_insert = translated.strip().upper().startswith("INSERT")
-
-        # Expand ANY(?) → IN (?,?,...)
-        if params and "ANY(?)" in translated:
-            new_params = list(params)
-            for i, p in enumerate(new_params):
-                if isinstance(p, (list, tuple)):
-                    placeholders = ",".join(["?"] * len(p))
-                    translated = translated.replace("= ANY(?)", f"IN ({placeholders})", 1)
-                    new_params = new_params[:i] + list(p) + new_params[i + 1:]
-                    break
-            params = tuple(new_params)
-
-        cur = self._conn.cursor()
-        try:
-            cur.execute(translated, params or ())
-        except Exception as e:
-            # Swallow unique-constraint violations that came from stripped ON CONFLICT
-            import pyodbc
-            if isinstance(e, pyodbc.IntegrityError) and "2627" in str(e):
-                return _MSSQLCursor(cur)
-            raise
-        return _MSSQLCursor(cur, output_col, is_insert)
-
-    def commit(self):
-        self._conn.commit()
-
-    def close(self):
-        pass  # Reuse the global connection
-
-
-def get_conn():
-    if _USE_SQLITE:
-        return _SQLiteConn()
-    if _USE_MSSQL:
-        return _MSSQLConn()
-    return _PGConn()
+def get_conn() -> _SQLiteConn:
+    return _SQLiteConn()
 
 
 def db_available() -> bool:
@@ -292,28 +127,6 @@ def db_available() -> bool:
 # ── Internal helpers ───────────────────────────────────────────────────────────
 
 def _safe_add_column(conn, table: str, column: str, col_type: str):
-    """Add a column if it doesn't already exist. Safe to call repeatedly."""
-    if _USE_MSSQL:
-        # T-SQL: check INFORMATION_SCHEMA then alter
-        try:
-            cur = conn._conn.cursor()
-            cur.execute(
-                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
-                "WHERE TABLE_NAME=? AND COLUMN_NAME=?",
-                (table, column),
-            )
-            if cur.fetchone()[0] == 0:
-                # Translate SQLite type hints to T-SQL
-                tsql_type = col_type.upper()
-                tsql_type = tsql_type.replace("TEXT", "NVARCHAR(MAX)")
-                tsql_type = re.sub(r"\bDEFAULT\b.*", "", tsql_type).strip()
-                cur.execute(f"ALTER TABLE dbo.{table} ADD [{column}] {tsql_type} NULL")
-                conn._conn.commit()
-        except Exception:
-            pass
-        return
-
-    # SQLite path
     existing = {row[1] for row in conn._conn.execute(f"PRAGMA table_info({table})").fetchall()}
     if column not in existing:
         try:
@@ -335,9 +148,7 @@ def _log_upload(conn, upload_id, project_id, report_type, uploaded_by, filename,
 
 def get_user_by_email(email: str) -> Optional[dict]:
     conn = get_conn()
-    row = conn.execute(
-        "SELECT * FROM users WHERE email=%s AND is_active=1", (email,)
-    ).fetchone()
+    row = conn.execute("SELECT * FROM users WHERE email=%s AND is_active=1", (email,)).fetchone()
     conn.close()
     return dict(row) if row else None
 
@@ -376,10 +187,7 @@ def create_user(email: str, password_hash: str, full_name: str, role: str, count
 
 def set_user_otp(user_id: int, otp_hash: str, expires_at_iso: str):
     conn = get_conn()
-    conn.execute(
-        "UPDATE users SET otp_code=%s, otp_expires_at=%s WHERE id=%s",
-        (otp_hash, expires_at_iso, user_id),
-    )
+    conn.execute("UPDATE users SET otp_code=%s, otp_expires_at=%s WHERE id=%s", (otp_hash, expires_at_iso, user_id))
     conn.commit()
     conn.close()
 
@@ -400,20 +208,14 @@ def set_2fa_enabled(user_id: int, enabled: bool):
 
 def set_totp_secret(user_id: int, secret: str):
     conn = get_conn()
-    conn.execute(
-        "UPDATE users SET totp_secret=%s, totp_enabled=1 WHERE id=%s",
-        (secret, user_id),
-    )
+    conn.execute("UPDATE users SET totp_secret=%s, totp_enabled=1 WHERE id=%s", (secret, user_id))
     conn.commit()
     conn.close()
 
 
 def clear_totp_secret(user_id: int):
     conn = get_conn()
-    conn.execute(
-        "UPDATE users SET totp_secret=NULL, totp_enabled=0 WHERE id=%s",
-        (user_id,),
-    )
+    conn.execute("UPDATE users SET totp_secret=NULL, totp_enabled=0 WHERE id=%s", (user_id,))
     conn.commit()
     conn.close()
 
@@ -467,10 +269,7 @@ def create_password_reset_token(user_id: int, token_hash: str, expires_at_iso: s
 
 def get_password_reset_token(token_hash: str) -> Optional[dict]:
     conn = get_conn()
-    row = conn.execute(
-        "SELECT * FROM password_reset_tokens WHERE token_hash=%s",
-        (token_hash,),
-    ).fetchone()
+    row = conn.execute("SELECT * FROM password_reset_tokens WHERE token_hash=%s", (token_hash,)).fetchone()
     conn.close()
     return dict(row) if row else None
 
@@ -487,10 +286,7 @@ def get_latest_password_reset_token_by_user(user_id: int) -> Optional[dict]:
 
 def consume_password_reset_token(token_id: int) -> None:
     conn = get_conn()
-    conn.execute(
-        "UPDATE password_reset_tokens SET used=1 WHERE id=%s",
-        (token_id,),
-    )
+    conn.execute("UPDATE password_reset_tokens SET used=1 WHERE id=%s", (token_id,))
     conn.commit()
     conn.close()
 
@@ -505,7 +301,6 @@ def get_all_projects() -> list:
 
 
 def get_all_projects_for_user(user: dict) -> list:
-    """Return projects visible to this user, filtered by country for non-admins."""
     conn = get_conn()
     if user.get("role") == "admin":
         rows = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
@@ -636,13 +431,7 @@ def remove_user_from_project(project_id: int, user_id: int):
 
 # ── QC quality records ─────────────────────────────────────────────────────────
 
-def insert_quality_records(
-    project_id: int,
-    uploaded_by: int,
-    filename: str,
-    records: list,
-    wave_label: Optional[str] = None,
-) -> str:
+def insert_quality_records(project_id, uploaded_by, filename, records, wave_label=None) -> str:
     uid = str(uuid.uuid4())
     std_cols = [
         "instance_id", "interviewer_id", "interview_date", "start_time", "end_time",
@@ -654,9 +443,8 @@ def insert_quality_records(
     conn = get_conn()
     _skip = {"id", "project_id", "upload_id", "uploaded_by", "upload_date", "extra_data"}
     for r in records:
-        # Use pre-computed extra_data from the record if present; otherwise build it
         if "extra_data" in r:
-            extra_json = r["extra_data"]  # already a JSON string from _df_to_quality_records
+            extra_json = r["extra_data"]
         else:
             extra = {k: v for k, v in r.items() if k not in std_cols and k not in _skip}
             extra_json = json.dumps(extra) if extra else None
@@ -694,13 +482,7 @@ def get_quality_instance_ids(project_id: int) -> set:
 
 # ── Backcheck records ──────────────────────────────────────────────────────────
 
-def insert_backcheck_records(
-    project_id: int,
-    uploaded_by: int,
-    filename: str,
-    records: list,
-    wave_label: Optional[str] = None,
-) -> str:
+def insert_backcheck_records(project_id, uploaded_by, filename, records, wave_label=None) -> str:
     uid = str(uuid.uuid4())
     error_cols = [f"error_{i:02d}" for i in range(1, 14)]
     base_cols = ["bc_instance_id", "original_instance_id", "interview_status",
@@ -734,19 +516,9 @@ def get_backcheck_records(project_id: int) -> list:
 
 # ── Listen-in records ──────────────────────────────────────────────────────────
 
-def insert_listen_in_record(
-    project_id: int,
-    logged_by: int,
-    instance_id: Optional[str],
-    interviewer_id: str,
-    region: Optional[str],
-    listen_date: str,
-    listen_type: str,
-    result: str,
-    issues_noted: Optional[str],
-    action_taken: Optional[str],
-    upload_id: Optional[str] = None,
-):
+def insert_listen_in_record(project_id, logged_by, instance_id, interviewer_id,
+                             region, listen_date, listen_type, result,
+                             issues_noted, action_taken, upload_id=None):
     conn = get_conn()
     conn.execute(
         """INSERT INTO listen_in_records
@@ -760,13 +532,7 @@ def insert_listen_in_record(
     conn.close()
 
 
-def insert_listen_in_batch(
-    project_id: int,
-    logged_by: int,
-    filename: str,
-    records: list,
-    wave_label: Optional[str] = None,
-) -> str:
+def insert_listen_in_batch(project_id, logged_by, filename, records, wave_label=None) -> str:
     uid = str(uuid.uuid4())
     conn = get_conn()
     cols = ["instance_id", "interviewer_id", "region", "listen_date",
@@ -801,7 +567,7 @@ def delete_listen_in_record(record_id: int):
     conn.close()
 
 
-# ── Performance & timing records ───────────────────────────────────────────────
+# ── Performance & timing & cancelled records ───────────────────────────────────
 
 def get_performance_records(project_id: int) -> list:
     conn = get_conn()
@@ -834,7 +600,6 @@ def get_cancelled_records(project_id: int) -> list:
 
 
 def get_interviewer_code_set() -> set:
-    """Return the set of all known interviewer_codes in the registry."""
     conn = get_conn()
     rows = conn.execute("SELECT interviewer_code FROM interviewers").fetchall()
     conn.close()
@@ -858,7 +623,7 @@ def get_upload_log(project_id: Optional[int] = None) -> list:
                FROM upload_log ul
                LEFT JOIN users u ON u.id=ul.uploaded_by
                LEFT JOIN projects p ON p.id=ul.project_id
-               ORDER BY ul.upload_date DESC""",
+               ORDER BY ul.upload_date DESC"""
         ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -924,7 +689,6 @@ def delete_wave_records(project_id: int, wave_label: str, report_type: str):
 # ── Dashboard summary ──────────────────────────────────────────────────────────
 
 def get_dashboard_summary(user: Optional[dict] = None) -> list:
-    """Summary stats for projects visible to this user."""
     conn = get_conn()
     if user and user.get("role") != "admin":
         user_country = user.get("country") or ""
@@ -937,46 +701,36 @@ def get_dashboard_summary(user: Optional[dict] = None) -> list:
             projects = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
     else:
         projects = conn.execute("SELECT * FROM projects ORDER BY status, name").fetchall()
+
     result = []
     for p in projects:
         pid = p["id"]
-
         qr = conn.execute(
             "SELECT COUNT(*) as total, "
             "SUM(CASE WHEN approval_status='Approved' THEN 1 ELSE 0 END) as approved, "
             "SUM(CASE WHEN approval_status='Cancelled' THEN 1 ELSE 0 END) as cancelled, "
             "SUM(CASE WHEN duration_flag='Flag' THEN 1 ELSE 0 END) as flagged "
-            "FROM quality_report_records WHERE project_id=%s",
-            (pid,),
+            "FROM quality_report_records WHERE project_id=%s", (pid,),
         ).fetchone()
-
         bc = conn.execute(
-            "SELECT COUNT(*) as total FROM backcheck_records WHERE project_id=%s",
-            (pid,),
+            "SELECT COUNT(*) as total FROM backcheck_records WHERE project_id=%s", (pid,),
         ).fetchone()
-
         perf = conn.execute(
-            "SELECT SUM(accompaniments) as accompaniments, "
-            "SUM(interview_completes) as completes "
-            "FROM performance_records WHERE project_id=%s",
-            (pid,),
+            "SELECT SUM(accompaniments) as accompaniments, SUM(interview_completes) as completes "
+            "FROM performance_records WHERE project_id=%s", (pid,),
+        ).fetchone()
+        li = conn.execute(
+            "SELECT COUNT(*) as total FROM listen_in_records WHERE project_id=%s", (pid,),
         ).fetchone()
 
         approved = qr["approved"] or 0
         target = p["sample_target"] or 0
         pct = round(approved / target * 100, 1) if target > 0 else 0
-
         bc_count = bc["total"] or 0
         bc_rate = round(bc_count / approved * 100, 1) if approved > 0 else 0
-
         acc = (perf["accompaniments"] or 0) if perf else 0
         completes = (perf["completes"] or 0) if perf else 0
         acc_rate = round(acc / completes * 100, 1) if completes > 0 else 0
-
-        li = conn.execute(
-            "SELECT COUNT(*) as total FROM listen_in_records WHERE project_id=%s",
-            (pid,),
-        ).fetchone()
         li_count = li["total"] or 0
         li_rate = round(li_count / approved * 100, 1) if approved > 0 else 0
 
@@ -992,7 +746,6 @@ def get_dashboard_summary(user: Optional[dict] = None) -> list:
             "flagged": qr["flagged"] or 0,
             "total_submitted": qr["total"] or 0,
         })
-
     conn.close()
     return result
 
@@ -1000,12 +753,10 @@ def get_dashboard_summary(user: Optional[dict] = None) -> list:
 # ── Schema init ────────────────────────────────────────────────────────────────
 
 def init_tables():
-    """Create the full base schema and apply additive migrations."""
     conn = get_conn()
-
     tables = [
-            """CREATE TABLE IF NOT EXISTS users (
-            id SERIAL PRIMARY KEY,
+        """CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             email TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
             full_name TEXT NOT NULL,
@@ -1017,10 +768,11 @@ def init_tables():
             totp_enabled INTEGER DEFAULT 0,
             totp_secret TEXT,
             otp_code TEXT,
-            otp_expires_at TEXT
+            otp_expires_at TEXT,
+            country TEXT
         )""",
         """CREATE TABLE IF NOT EXISTS password_reset_tokens (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             token_hash TEXT NOT NULL,
             expires_at TEXT NOT NULL,
@@ -1028,7 +780,7 @@ def init_tables():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS projects (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             job_number TEXT,
             client TEXT,
@@ -1045,10 +797,11 @@ def init_tables():
             status TEXT DEFAULT 'active',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             created_by INTEGER REFERENCES users(id),
-            column_config TEXT
+            column_config TEXT,
+            country TEXT
         )""",
         """CREATE TABLE IF NOT EXISTS project_assignments (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
             assigned_by INTEGER REFERENCES users(id),
@@ -1056,123 +809,72 @@ def init_tables():
             UNIQUE(project_id, user_id)
         )""",
         """CREATE TABLE IF NOT EXISTS quality_report_records (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             upload_id TEXT NOT NULL,
             uploaded_by INTEGER REFERENCES users(id),
             upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            instance_id TEXT,
-            interviewer_id TEXT,
-            interview_date DATE,
-            start_time TEXT,
-            end_time TEXT,
-            duration_minutes REAL,
-            duration_validation TEXT,
-            duration_flag TEXT,
-            straight_lining TEXT,
-            long_pause TEXT,
-            gps_status TEXT,
-            phone_present TEXT,
-            audio_present TEXT,
-            region TEXT,
-            location TEXT,
-            sample_point_id TEXT,
-            approval_status TEXT,
-            qc_comments TEXT,
-            extra_data TEXT
+            instance_id TEXT, interviewer_id TEXT, interview_date DATE,
+            start_time TEXT, end_time TEXT, duration_minutes REAL,
+            duration_validation TEXT, duration_flag TEXT,
+            straight_lining TEXT, long_pause TEXT, gps_status TEXT,
+            phone_present TEXT, audio_present TEXT,
+            region TEXT, location TEXT, sample_point_id TEXT,
+            approval_status TEXT, qc_comments TEXT, extra_data TEXT
         )""",
         """CREATE TABLE IF NOT EXISTS listen_in_records (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             upload_id TEXT,
             logged_by INTEGER REFERENCES users(id),
             log_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            instance_id TEXT,
-            interviewer_id TEXT,
-            region TEXT,
-            listen_date DATE,
-            listen_type TEXT,
-            result TEXT,
-            issues_noted TEXT,
-            action_taken TEXT
+            instance_id TEXT, interviewer_id TEXT, region TEXT,
+            listen_date DATE, listen_type TEXT, result TEXT,
+            issues_noted TEXT, action_taken TEXT
         )""",
         """CREATE TABLE IF NOT EXISTS backcheck_records (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             upload_id TEXT NOT NULL,
             uploaded_by INTEGER REFERENCES users(id),
             upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            bc_instance_id TEXT,
-            original_instance_id TEXT,
-            interview_status TEXT,
-            region TEXT,
-            location TEXT,
-            sample_point_id TEXT,
-            backchecker_id TEXT,
-            interviewer_id TEXT,
-            script_name TEXT,
-            interview_date DATE,
-            interview_start_time TEXT,
-            backcheck_date DATE,
-            backcheck_time TEXT,
-            error_01 INTEGER DEFAULT 0,
-            error_02 INTEGER DEFAULT 0,
-            error_03 INTEGER DEFAULT 0,
-            error_04 INTEGER DEFAULT 0,
-            error_05 INTEGER DEFAULT 0,
-            error_06 INTEGER DEFAULT 0,
-            error_07 INTEGER DEFAULT 0,
-            error_08 INTEGER DEFAULT 0,
-            error_09 INTEGER DEFAULT 0,
-            error_10 INTEGER DEFAULT 0,
-            error_11 INTEGER DEFAULT 0,
-            error_12 INTEGER DEFAULT 0,
+            bc_instance_id TEXT, original_instance_id TEXT, interview_status TEXT,
+            region TEXT, location TEXT, sample_point_id TEXT,
+            backchecker_id TEXT, interviewer_id TEXT, script_name TEXT,
+            interview_date DATE, interview_start_time TEXT,
+            backcheck_date DATE, backcheck_time TEXT,
+            error_01 INTEGER DEFAULT 0, error_02 INTEGER DEFAULT 0,
+            error_03 INTEGER DEFAULT 0, error_04 INTEGER DEFAULT 0,
+            error_05 INTEGER DEFAULT 0, error_06 INTEGER DEFAULT 0,
+            error_07 INTEGER DEFAULT 0, error_08 INTEGER DEFAULT 0,
+            error_09 INTEGER DEFAULT 0, error_10 INTEGER DEFAULT 0,
+            error_11 INTEGER DEFAULT 0, error_12 INTEGER DEFAULT 0,
             error_13 INTEGER DEFAULT 0
         )""",
         """CREATE TABLE IF NOT EXISTS cancelled_interview_records (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             upload_id TEXT NOT NULL,
             uploaded_by INTEGER REFERENCES users(id),
             upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            instance_id TEXT,
-            region TEXT,
-            location TEXT,
-            sample_point_id TEXT,
-            interviewer_id TEXT,
-            script_name TEXT,
-            interview_date DATE,
-            start_time TEXT,
-            end_time TEXT,
-            interview_length REAL,
-            active_length REAL,
-            avg_length_sample_point REAL,
-            avg_length_region REAL,
-            avg_length_project REAL,
-            idle_time REAL,
-            gap_to_last REAL,
-            same_day_finish TEXT,
-            qf_a TEXT,
-            qf_b TEXT,
-            qf_c TEXT,
-            qf_d TEXT,
-            qf_e TEXT,
-            qf_f TEXT,
-            interviewer_performance TEXT,
-            backcheck_result_telephone TEXT,
-            backcheck_result_f2f TEXT,
-            backcheck_result_independent TEXT
+            instance_id TEXT, region TEXT, location TEXT, sample_point_id TEXT,
+            interviewer_id TEXT, script_name TEXT, interview_date DATE,
+            start_time TEXT, end_time TEXT, interview_length REAL,
+            active_length REAL, avg_length_sample_point REAL,
+            avg_length_region REAL, avg_length_project REAL,
+            idle_time REAL, gap_to_last REAL, same_day_finish TEXT,
+            qf_a TEXT, qf_b TEXT, qf_c TEXT, qf_d TEXT, qf_e TEXT, qf_f TEXT,
+            interviewer_performance TEXT, backcheck_result_telephone TEXT,
+            backcheck_result_f2f TEXT, backcheck_result_independent TEXT
         )""",
         """CREATE TABLE IF NOT EXISTS performance_records (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             upload_id TEXT NOT NULL,
             uploaded_by INTEGER REFERENCES users(id),
             upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            interviewer_id TEXT,
-            region TEXT,
-            first_interview DATE,
-            last_interview DATE,
+            interviewer_id TEXT, region TEXT,
+            first_interview DATE, last_interview DATE,
             interview_completes INTEGER DEFAULT 0,
             followup_completes INTEGER DEFAULT 0,
             ecs_completes INTEGER DEFAULT 0,
@@ -1186,102 +888,80 @@ def init_tables():
             backcheck_completed INTEGER DEFAULT 0
         )""",
         """CREATE TABLE IF NOT EXISTS timing_records (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
             upload_id TEXT NOT NULL,
             uploaded_by INTEGER REFERENCES users(id),
             upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            instance_id TEXT,
-            interviewer_id TEXT,
-            region TEXT,
-            interview_date DATE,
-            duration_minutes REAL
+            instance_id TEXT, interviewer_id TEXT, region TEXT,
+            interview_date DATE, duration_minutes REAL
         )""",
         """CREATE TABLE IF NOT EXISTS upload_log (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             upload_id TEXT NOT NULL,
             project_id INTEGER REFERENCES projects(id),
             report_type TEXT NOT NULL,
             uploaded_by INTEGER REFERENCES users(id),
             upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            filename TEXT,
-            row_count INTEGER DEFAULT 0,
-            notes TEXT,
-            wave_label TEXT,
-            is_locked INTEGER DEFAULT 0
+            filename TEXT, row_count INTEGER DEFAULT 0,
+            notes TEXT, wave_label TEXT, is_locked INTEGER DEFAULT 0
         )""",
         """CREATE TABLE IF NOT EXISTS supervisors (
-            id SERIAL PRIMARY KEY,
-            name TEXT NOT NULL,
-            email TEXT,
-            phone TEXT,
-            region TEXT,
-            created_at TIMESTAMP DEFAULT NOW()
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL, email TEXT, phone TEXT, region TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS interviewers (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             interviewer_code TEXT UNIQUE NOT NULL,
             name TEXT,
             supervisor_id INTEGER REFERENCES supervisors(id) ON DELETE SET NULL,
-            region TEXT,
-            is_active INTEGER DEFAULT 1,
-            is_blocked INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT NOW()
+            region TEXT, is_active INTEGER DEFAULT 1, is_blocked INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS interviewer_actions (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             interviewer_code TEXT NOT NULL,
             action_type TEXT NOT NULL,
             performed_by INTEGER REFERENCES users(id),
-            message TEXT,
-            email_sent INTEGER DEFAULT 0,
+            message TEXT, email_sent INTEGER DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS project_quota_definitions (
-            id SERIAL PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-            column_name TEXT NOT NULL,
-            value TEXT NOT NULL,
-            target_n INTEGER DEFAULT 0,
-            target_pct REAL DEFAULT 0,
+            column_name TEXT NOT NULL, value TEXT NOT NULL,
+            target_n INTEGER DEFAULT 0, target_pct REAL DEFAULT 0,
             interlock_group TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""",
     ]
 
-    if _USE_MSSQL:
-        # On SQL Server the full schema is created by the migration script
-        # (migrate_to_mssql.sql). Skipping DDL here avoids NVARCHAR(MAX) unique-
-        # index errors. We still run the additive column checks below.
-        pass
-    else:
-        for sql in tables:
-            conn.execute(sql)
-        conn.commit()
+    for sql in tables:
+        conn.execute(sql)
+    conn.commit()
 
-    # Additive migrations — safe to run repeatedly, cover DBs created before
-    # any of the columns above were part of the initial CREATE TABLE.
+    # Additive migrations — safe to run on older DBs
     _safe_add_column(conn, "users", "interviewer_code", "TEXT")
     _safe_add_column(conn, "users", "totp_enabled", "INTEGER DEFAULT 0")
     _safe_add_column(conn, "users", "totp_secret", "TEXT")
     _safe_add_column(conn, "users", "otp_code", "TEXT")
     _safe_add_column(conn, "users", "otp_expires_at", "TEXT")
+    _safe_add_column(conn, "users", "country", "TEXT")
     _safe_add_column(conn, "projects", "column_config", "TEXT")
     _safe_add_column(conn, "projects", "job_number", "TEXT")
     _safe_add_column(conn, "projects", "loi_min_minutes", "REAL DEFAULT 0")
     _safe_add_column(conn, "projects", "loi_pct_threshold", "REAL DEFAULT 0.50")
     _safe_add_column(conn, "projects", "flag_warning_pct", "REAL DEFAULT 5.0")
     _safe_add_column(conn, "projects", "flag_critical_pct", "REAL DEFAULT 10.0")
+    _safe_add_column(conn, "projects", "country", "TEXT")
     _safe_add_column(conn, "quality_report_records", "extra_data", "TEXT")
     _safe_add_column(conn, "upload_log", "notes", "TEXT")
     _safe_add_column(conn, "upload_log", "wave_label", "TEXT")
     _safe_add_column(conn, "upload_log", "is_locked", "INTEGER DEFAULT 0")
     _safe_add_column(conn, "interviewers", "is_blocked", "INTEGER DEFAULT 0")
-    _safe_add_column(conn, "users", "country", "TEXT")
-    _safe_add_column(conn, "projects", "country", "TEXT")
 
-    # Seed a local demo admin outside production. Production requires explicit
-    # bootstrap credentials so a known password is never deployed accidentally.
+    # Seed admin user
     is_production = os.environ.get("APP_ENV", "development").lower() == "production"
     bootstrap_email = os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "" if is_production else "admin@example.com")
     bootstrap_password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD", "" if is_production else "admin1234")
@@ -1295,7 +975,6 @@ def init_tables():
         )
         conn.commit()
     elif bootstrap_email and bootstrap_password:
-        # Migration: fix existing databases where the default admin was seeded with the wrong role.
         existing_admin = conn.execute(
             "SELECT id, role FROM users WHERE email=%s", (bootstrap_email.lower(),)
         ).fetchone()
@@ -1308,22 +987,15 @@ def init_tables():
             )
             conn.commit()
         elif existing_admin.get("role") != "admin":
-            conn.execute(
-                "UPDATE users SET role=%s WHERE email=%s",
-                ("admin", bootstrap_email.lower()),
-            )
+            conn.execute("UPDATE users SET role=%s WHERE email=%s", ("admin", bootstrap_email.lower()))
             conn.commit()
 
     conn.close()
 
 
-def insert_performance_records(
-    project_id: int,
-    uploaded_by: int,
-    filename: str,
-    records: list,
-    wave_label: Optional[str] = None,
-) -> str:
+# ── Bulk insert helpers ────────────────────────────────────────────────────────
+
+def insert_performance_records(project_id, uploaded_by, filename, records, wave_label=None) -> str:
     uid = str(uuid.uuid4())
     cols = [
         "interviewer_id", "region", "first_interview", "last_interview",
@@ -1346,13 +1018,7 @@ def insert_performance_records(
     return uid
 
 
-def insert_timing_records(
-    project_id: int,
-    uploaded_by: int,
-    filename: str,
-    records: list,
-    wave_label: Optional[str] = None,
-) -> str:
+def insert_timing_records(project_id, uploaded_by, filename, records, wave_label=None) -> str:
     uid = str(uuid.uuid4())
     cols = ["instance_id", "interviewer_id", "region", "interview_date", "duration_minutes"]
     conn = get_conn()
@@ -1369,13 +1035,7 @@ def insert_timing_records(
     return uid
 
 
-def insert_cancelled_records(
-    project_id: int,
-    uploaded_by: int,
-    filename: str,
-    records: list,
-    wave_label: Optional[str] = None,
-) -> str:
+def insert_cancelled_records(project_id, uploaded_by, filename, records, wave_label=None) -> str:
     uid = str(uuid.uuid4())
     cols = [
         "instance_id", "region", "location", "sample_point_id", "interviewer_id",
@@ -1409,11 +1069,9 @@ def get_all_supervisors() -> list:
     return [dict(r) for r in rows]
 
 
-def create_supervisor(name: str, email: Optional[str] = None, phone: Optional[str] = None, region: Optional[str] = None) -> int:
+def create_supervisor(name: str, email=None, phone=None, region=None) -> int:
     conn = get_conn()
-    existing = conn.execute(
-        "SELECT id FROM supervisors WHERE LOWER(name)=LOWER(%s)", (name.strip(),)
-    ).fetchone()
+    existing = conn.execute("SELECT id FROM supervisors WHERE LOWER(name)=LOWER(%s)", (name.strip(),)).fetchone()
     if existing:
         conn.close()
         return existing["id"]
@@ -1446,46 +1104,34 @@ def delete_supervisor(supervisor_id: int):
 
 
 def dedup_supervisors() -> dict:
-    """Merge duplicate supervisor names (case-insensitive). Returns summary."""
     conn = get_conn()
     sups = conn.execute("SELECT * FROM supervisors ORDER BY id").fetchall()
-
     groups: dict = {}
     for s in sups:
         key = s["name"].strip().lower()
         groups.setdefault(key, []).append(dict(s))
-
     merged = removed = 0
     for group in groups.values():
         if len(group) <= 1:
             continue
-        # Count interviewers per supervisor to pick the canonical one
         counts = {}
         for s in group:
-            row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM interviewers WHERE supervisor_id=%s", (s["id"],)
-            ).fetchone()
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM interviewers WHERE supervisor_id=%s", (s["id"],)).fetchone()
             counts[s["id"]] = row["cnt"] if row else 0
         canonical = max(group, key=lambda s: (counts[s["id"]], -s["id"]))
-
         for s in group:
             if s["id"] == canonical["id"]:
                 continue
-            conn.execute(
-                "UPDATE interviewers SET supervisor_id=%s WHERE supervisor_id=%s",
-                (canonical["id"], s["id"]),
-            )
+            conn.execute("UPDATE interviewers SET supervisor_id=%s WHERE supervisor_id=%s", (canonical["id"], s["id"]))
             conn.execute("DELETE FROM supervisors WHERE id=%s", (s["id"],))
             removed += 1
         merged += 1
-
     conn.commit()
     conn.close()
     return {"groups_merged": merged, "supervisors_removed": removed}
 
 
 def upsert_supervisors_bulk(names: list) -> dict:
-    """Find-or-create supervisors by name. Returns {name: id} mapping."""
     if not names:
         return {}
     conn = get_conn()
@@ -1494,9 +1140,7 @@ def upsert_supervisors_bulk(names: list) -> dict:
         name = str(raw).strip()
         if not name or name.lower() in ("none", "null", "nan", ""):
             continue
-        existing = conn.execute(
-            "SELECT id FROM supervisors WHERE LOWER(name)=LOWER(%s)", (name,)
-        ).fetchone()
+        existing = conn.execute("SELECT id FROM supervisors WHERE LOWER(name)=LOWER(%s)", (name,)).fetchone()
         if existing:
             result[name] = existing["id"]
         else:
@@ -1521,17 +1165,9 @@ def get_all_interviewers() -> list:
     return [dict(r) for r in rows]
 
 
-def upsert_interviewer(
-    interviewer_code: str,
-    name: Optional[str] = None,
-    supervisor_id: Optional[int] = None,
-    region: Optional[str] = None,
-    is_active: int = 1,
-) -> int:
+def upsert_interviewer(interviewer_code, name=None, supervisor_id=None, region=None, is_active=1) -> int:
     conn = get_conn()
-    existing = conn.execute(
-        "SELECT id FROM interviewers WHERE interviewer_code=%s", (interviewer_code,)
-    ).fetchone()
+    existing = conn.execute("SELECT id FROM interviewers WHERE interviewer_code=%s", (interviewer_code,)).fetchone()
     if existing:
         conn.execute(
             """UPDATE interviewers
@@ -1552,16 +1188,12 @@ def upsert_interviewer(
 
 
 def get_interviewer_metrics(interviewer_code: str) -> dict:
-    """Cross-project performance metrics for one interviewer."""
     conn = get_conn()
-
     info = conn.execute("""
-        SELECT i.*, s.name AS supervisor_name
-        FROM interviewers i
+        SELECT i.*, s.name AS supervisor_name FROM interviewers i
         LEFT JOIN supervisors s ON i.supervisor_id = s.id
         WHERE i.interviewer_code=%s
     """, (interviewer_code,)).fetchone()
-
     qr = conn.execute("""
         SELECT COUNT(*) AS total_interviews,
                SUM(CASE WHEN duration_flag='Flag' THEN 1 ELSE 0 END) AS duration_flags,
@@ -1571,21 +1203,18 @@ def get_interviewer_metrics(interviewer_code: str) -> dict:
                AVG(duration_minutes) AS avg_duration
         FROM quality_report_records WHERE interviewer_id=%s
     """, (interviewer_code,)).fetchone()
-
     bc = conn.execute("""
         SELECT COUNT(*) AS bc_count,
                COALESCE(SUM(error_01+error_02+error_03+error_04+error_05+error_06+error_07+
                             error_08+error_09+error_10+error_11+error_12+error_13),0) AS total_errors
         FROM backcheck_records WHERE interviewer_id=%s
     """, (interviewer_code,)).fetchone()
-
     li = conn.execute("""
         SELECT COUNT(*) AS li_count,
                SUM(CASE WHEN result='Pass' THEN 1 ELSE 0 END) AS li_pass,
                SUM(CASE WHEN result='Fail' THEN 1 ELSE 0 END) AS li_fail
         FROM listen_in_records WHERE interviewer_id=%s
     """, (interviewer_code,)).fetchone()
-
     by_project = conn.execute("""
         SELECT p.name AS project_name, p.id AS project_id,
                COUNT(*) AS interviews,
@@ -1594,11 +1223,8 @@ def get_interviewer_metrics(interviewer_code: str) -> dict:
                SUM(CASE WHEN qr.approval_status='Approved' THEN 1 ELSE 0 END) AS approved
         FROM quality_report_records qr
         JOIN projects p ON qr.project_id = p.id
-        WHERE qr.interviewer_id=%s
-        GROUP BY p.id, p.name
-        ORDER BY p.name
+        WHERE qr.interviewer_id=%s GROUP BY p.id, p.name ORDER BY p.name
     """, (interviewer_code,)).fetchall()
-
     conn.close()
     return {
         "info": dict(info) if info else None,
@@ -1609,16 +1235,10 @@ def get_interviewer_metrics(interviewer_code: str) -> dict:
     }
 
 
-def get_interviewer_analytics(
-    project_id: Optional[int] = None,
-    supervisor_id: Optional[int] = None,
-    region: Optional[str] = None,
-) -> dict:
-    """All interviewers with aggregated metrics in one query. Filterable by project/supervisor/region."""
+def get_interviewer_analytics(project_id=None, supervisor_id=None, region=None) -> dict:
     conn = get_conn()
     pfilter = "AND project_id = %s" if project_id else ""
     parg: list = [project_id] if project_id else []
-
     where_parts: list[str] = []
     where_args: list = []
     if supervisor_id is not None:
@@ -1628,7 +1248,6 @@ def get_interviewer_analytics(
         where_parts.append("i.region = %s")
         where_args.append(region)
     where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
-
     sql = f"""
         WITH qr AS (
             SELECT interviewer_id,
@@ -1638,24 +1257,21 @@ def get_interviewer_analytics(
                    SUM(CASE WHEN approval_status='Approved' THEN 1 ELSE 0 END) AS approved,
                    SUM(CASE WHEN approval_status='Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                    AVG(duration_minutes) AS avg_duration
-            FROM quality_report_records WHERE 1=1 {pfilter}
-            GROUP BY interviewer_id
+            FROM quality_report_records WHERE 1=1 {pfilter} GROUP BY interviewer_id
         ),
         bc AS (
             SELECT interviewer_id,
                    COUNT(*) AS bc_count,
                    COALESCE(SUM(error_01+error_02+error_03+error_04+error_05+error_06+error_07+
                                 error_08+error_09+error_10+error_11+error_12+error_13), 0) AS bc_errors
-            FROM backcheck_records WHERE 1=1 {pfilter}
-            GROUP BY interviewer_id
+            FROM backcheck_records WHERE 1=1 {pfilter} GROUP BY interviewer_id
         ),
         li AS (
             SELECT interviewer_id,
                    COUNT(*) AS li_count,
                    SUM(CASE WHEN result='Pass' THEN 1 ELSE 0 END) AS li_pass,
                    SUM(CASE WHEN result='Fail' THEN 1 ELSE 0 END) AS li_fail
-            FROM listen_in_records WHERE 1=1 {pfilter}
-            GROUP BY interviewer_id
+            FROM listen_in_records WHERE 1=1 {pfilter} GROUP BY interviewer_id
         )
         SELECT i.interviewer_code AS code, i.name, i.region, i.supervisor_id, i.is_active,
                s.name AS supervisor_name,
@@ -1682,10 +1298,8 @@ def get_interviewer_analytics(
         {where_clause}
         ORDER BY flag_rate DESC, total_interviews DESC
     """
-
     rows = conn.execute(sql, parg + parg + parg + where_args).fetchall()
     interviewers = [dict(r) for r in rows]
-
     sup_map: dict = {}
     for r in interviewers:
         sn = r.get("supervisor_name") or "Unassigned"
@@ -1700,7 +1314,6 @@ def get_interviewer_analytics(
         s["flag_rate"] = round(s["total_flags"] * 100 / s["total_interviews"], 1) if s["total_interviews"] else 0
         by_supervisor.append(s)
     by_supervisor.sort(key=lambda x: x["flag_rate"], reverse=True)
-
     projects = [dict(r) for r in conn.execute("SELECT id, name FROM projects ORDER BY name").fetchall()]
     conn.close()
     return {"interviewers": interviewers, "by_supervisor": by_supervisor, "projects": projects}
@@ -1708,7 +1321,7 @@ def get_interviewer_analytics(
 
 # ── Activity feed ──────────────────────────────────────────────────────────────
 
-def get_project_activity(project_id: Optional[int] = None, limit: int = 20) -> list:
+def get_project_activity(project_id=None, limit: int = 20) -> list:
     conn = get_conn()
     if project_id:
         rows = conn.execute(
@@ -1717,8 +1330,7 @@ def get_project_activity(project_id: Optional[int] = None, limit: int = 20) -> l
                FROM upload_log ul
                LEFT JOIN projects p ON p.id=ul.project_id
                LEFT JOIN users u ON u.id=ul.uploaded_by
-               WHERE ul.project_id=%s
-               ORDER BY ul.upload_date DESC LIMIT %s""",
+               WHERE ul.project_id=%s ORDER BY ul.upload_date DESC LIMIT %s""",
             (project_id, limit),
         ).fetchall()
     else:
@@ -1740,22 +1352,14 @@ def get_project_activity(project_id: Optional[int] = None, limit: int = 20) -> l
 def get_project_quotas(project_id: int) -> list:
     conn = get_conn()
     rows = conn.execute(
-        "SELECT * FROM project_quota_definitions WHERE project_id=%s ORDER BY id",
-        (project_id,),
+        "SELECT * FROM project_quota_definitions WHERE project_id=%s ORDER BY id", (project_id,)
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
-def upsert_project_quota(
-    project_id: int,
-    column_name: str,
-    value: str,
-    target_n: int = 0,
-    target_pct: float = 0,
-    interlock_group: Optional[str] = None,
-    quota_id: Optional[int] = None,
-) -> int:
+def upsert_project_quota(project_id, column_name, value, target_n=0, target_pct=0,
+                          interlock_group=None, quota_id=None) -> int:
     conn = get_conn()
     if quota_id:
         conn.execute(
@@ -1779,10 +1383,7 @@ def upsert_project_quota(
 
 def delete_project_quota(quota_id: int, project_id: int):
     conn = get_conn()
-    conn.execute(
-        "DELETE FROM project_quota_definitions WHERE id=%s AND project_id=%s",
-        (quota_id, project_id),
-    )
+    conn.execute("DELETE FROM project_quota_definitions WHERE id=%s AND project_id=%s", (quota_id, project_id))
     conn.commit()
     conn.close()
 
@@ -1795,19 +1396,15 @@ def clear_project_quotas(project_id: int):
 
 
 def get_quota_achievement(project_id: int) -> list:
-    """Compute achieved vs target for each quota definition using quality_report_records."""
     quotas = get_project_quotas(project_id)
     if not quotas:
         return []
-
     conn = get_conn()
     rows = conn.execute(
         "SELECT extra_data, region, location, approval_status, interviewer_id FROM quality_report_records WHERE project_id=%s",
         (project_id,),
     ).fetchall()
     conn.close()
-
-    # Build a list of dicts with all columns (including extra_data unpacked)
     flat_rows: list[dict] = []
     for r in rows:
         rec = dict(r)
@@ -1815,7 +1412,6 @@ def get_quota_achievement(project_id: int) -> list:
         if extra:
             try:
                 parsed = json.loads(extra)
-                # Handle legacy double-wrapping: {"extra_data": "{...}"}
                 if isinstance(parsed, dict) and list(parsed.keys()) == ["extra_data"]:
                     inner = parsed.get("extra_data")
                     if isinstance(inner, str):
@@ -1827,28 +1423,19 @@ def get_quota_achievement(project_id: int) -> list:
             except Exception:
                 pass
         flat_rows.append(rec)
-
     total = len(flat_rows) or 1
     results = []
     for q in quotas:
         col = q["column_name"]
         val = str(q["value"]).strip().lower()
-        achieved = sum(
-            1 for r in flat_rows
-            if str(r.get(col, "")).strip().lower() == val
-        )
+        achieved = sum(1 for r in flat_rows if str(r.get(col, "")).strip().lower() == val)
         achieved_pct = round(achieved / total * 100, 1)
         target_n = q.get("target_n") or 0
         target_pct = q.get("target_pct") or 0
         fill = achieved / target_n if target_n > 0 else (achieved_pct / target_pct if target_pct > 0 else 0)
         status = "over" if fill > 1.05 else "met" if fill >= 0.90 else "under"
-        results.append({
-            **q,
-            "achieved_n": achieved,
-            "achieved_pct": achieved_pct,
-            "total_records": total,
-            "status": status,
-        })
+        results.append({**q, "achieved_n": achieved, "achieved_pct": achieved_pct,
+                        "total_records": total, "status": status})
     return results
 
 
@@ -1858,21 +1445,16 @@ def get_interviewer_by_code(code: str) -> Optional[dict]:
     conn = get_conn()
     row = conn.execute(
         """SELECT i.*, s.name AS supervisor_name, s.email AS supervisor_email
-           FROM interviewers i
-           LEFT JOIN supervisors s ON i.supervisor_id = s.id
-           WHERE i.interviewer_code = %s""",
-        (code,),
+           FROM interviewers i LEFT JOIN supervisors s ON i.supervisor_id = s.id
+           WHERE i.interviewer_code = %s""", (code,),
     ).fetchone()
     conn.close()
     return dict(row) if row else None
 
 
-def block_interviewer(code: str, performed_by: int, message: Optional[str] = None):
+def block_interviewer(code: str, performed_by: int, message=None):
     conn = get_conn()
-    conn.execute(
-        "UPDATE interviewers SET is_blocked = 1 WHERE interviewer_code = %s",
-        (code,),
-    )
+    conn.execute("UPDATE interviewers SET is_blocked = 1 WHERE interviewer_code = %s", (code,))
     conn.execute(
         "INSERT INTO interviewer_actions (interviewer_code, action_type, performed_by, message) VALUES (%s,'block',%s,%s)",
         (code, performed_by, message),
@@ -1883,10 +1465,7 @@ def block_interviewer(code: str, performed_by: int, message: Optional[str] = Non
 
 def unblock_interviewer(code: str, performed_by: int):
     conn = get_conn()
-    conn.execute(
-        "UPDATE interviewers SET is_blocked = 0 WHERE interviewer_code = %s",
-        (code,),
-    )
+    conn.execute("UPDATE interviewers SET is_blocked = 0 WHERE interviewer_code = %s", (code,))
     conn.execute(
         "INSERT INTO interviewer_actions (interviewer_code, action_type, performed_by) VALUES (%s,'unblock',%s)",
         (code, performed_by),
@@ -1895,7 +1474,7 @@ def unblock_interviewer(code: str, performed_by: int):
     conn.close()
 
 
-def add_interviewer_warning(code: str, performed_by: int, message: Optional[str], email_sent: bool = False):
+def add_interviewer_warning(code: str, performed_by: int, message=None, email_sent: bool = False):
     conn = get_conn()
     conn.execute(
         "INSERT INTO interviewer_actions (interviewer_code, action_type, performed_by, message, email_sent) VALUES (%s,'warning',%s,%s,%s)",
@@ -1905,7 +1484,7 @@ def add_interviewer_warning(code: str, performed_by: int, message: Optional[str]
     conn.close()
 
 
-def add_interviewer_escalation(code: str, performed_by: int, message: Optional[str]):
+def add_interviewer_escalation(code: str, performed_by: int, message=None):
     conn = get_conn()
     conn.execute(
         "INSERT INTO interviewer_actions (interviewer_code, action_type, performed_by, message) VALUES (%s,'escalation',%s,%s)",
@@ -1919,10 +1498,8 @@ def get_interviewer_actions(code: str) -> list:
     conn = get_conn()
     rows = conn.execute(
         """SELECT ia.*, u.full_name AS performed_by_name
-           FROM interviewer_actions ia
-           LEFT JOIN users u ON u.id = ia.performed_by
-           WHERE ia.interviewer_code = %s
-           ORDER BY ia.created_at DESC""",
+           FROM interviewer_actions ia LEFT JOIN users u ON u.id = ia.performed_by
+           WHERE ia.interviewer_code = %s ORDER BY ia.created_at DESC""",
         (code,),
     ).fetchall()
     conn.close()
