@@ -210,7 +210,7 @@ export const useAppStore = create<AppState>((set) => ({
   loginOpen: false,
   loginIntent: 'default' as const,
   activeTab: 'Agentic Audit',
-  dashboardMode: IS_DASHBOARD_DOMAIN,
+  dashboardMode: true,
   dashboardProjectId: null,
   dashboardView: 'overview' as const,
   sessionRestored: !!_session?.results,
@@ -300,7 +300,7 @@ export const useAppStore = create<AppState>((set) => ({
   logoutUser: () => {
     localStorage.removeItem('ds_auth_user')
     localStorage.removeItem('ds_auth_token')
-    set({ authUser: null, authToken: null, dashboardMode: IS_DASHBOARD_DOMAIN })
+    set({ authUser: null, authToken: null, dashboardMode: true })
   },
   setAuthUser: (user) => {
     localStorage.setItem('ds_auth_user', JSON.stringify(user))
