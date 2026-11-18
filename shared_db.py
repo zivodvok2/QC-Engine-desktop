@@ -54,25 +54,37 @@ def _get_sqlite_conn() -> sqlite3.Connection:
     global _sqlite_connection
     if _sqlite_connection is not None:
         return _sqlite_connection
+
+    # Stale -shm/-wal files from a crashed session cause "invalid rootpage" errors.
+    # Removing them lets SQLite fall back to the last clean checkpoint in the main file.
+    for suffix in ("-shm", "-wal"):
+        path = _SQLITE_PATH + suffix
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
     conn = sqlite3.connect(_SQLITE_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("SELECT name FROM sqlite_master LIMIT 1")
     except sqlite3.DatabaseError as exc:
-        # Try to drop only the corrupted table, preserving all other data
-        match = re.search(r"\((\w+)\)", str(exc))
-        if match:
-            bad_table = match.group(1)
+        # WAL cleanup wasn't enough — try surgical schema repair via writable_schema
+        bad_table = (re.search(r"\((\w+)\)", str(exc)) or type("", (), {"group": lambda *_: None})()).group(1)
+        repaired = False
+        if bad_table:
             try:
-                conn.execute(f"DROP TABLE IF EXISTS [{bad_table}]")
+                conn.execute("PRAGMA writable_schema=ON")
+                conn.execute("DELETE FROM sqlite_master WHERE type='table' AND name=?", (bad_table,))
                 conn.commit()
+                conn.execute("PRAGMA writable_schema=OFF")
+                repaired = True
             except Exception:
                 pass
-        # If sqlite_master is still unreadable, back up then recreate
-        try:
-            conn.execute("SELECT name FROM sqlite_master LIMIT 1")
-        except sqlite3.DatabaseError:
+        if not repaired:
+            # Last resort: back up the file, then recreate clean
             conn.close()
             import shutil as _shutil
             backup = _SQLITE_PATH + ".bak"
