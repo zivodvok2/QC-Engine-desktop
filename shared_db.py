@@ -55,24 +55,15 @@ def _get_sqlite_conn() -> sqlite3.Connection:
     if _sqlite_connection is not None:
         return _sqlite_connection
 
-    # Stale -shm/-wal files from a crashed session cause "invalid rootpage" errors.
-    # Removing them lets SQLite fall back to the last clean checkpoint in the main file.
-    for suffix in ("-shm", "-wal"):
-        path = _SQLITE_PATH + suffix
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-
     conn = sqlite3.connect(_SQLITE_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("SELECT name FROM sqlite_master LIMIT 1")
     except sqlite3.DatabaseError as exc:
-        # WAL cleanup wasn't enough — try surgical schema repair via writable_schema
-        bad_table = (re.search(r"\((\w+)\)", str(exc)) or type("", (), {"group": lambda *_: None})()).group(1)
+        # Try surgical schema repair via writable_schema (no data loss)
+        match = re.search(r"\((\w+)\)", str(exc))
+        bad_table = match.group(1) if match else None
         repaired = False
         if bad_table:
             try:
@@ -84,7 +75,7 @@ def _get_sqlite_conn() -> sqlite3.Connection:
             except Exception:
                 pass
         if not repaired:
-            # Last resort: back up the file, then recreate clean
+            # Last resort: back up all three files then recreate clean
             conn.close()
             import shutil as _shutil
             backup = _SQLITE_PATH + ".bak"
