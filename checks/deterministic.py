@@ -148,7 +148,26 @@ def run_deterministic_checks(df: pd.DataFrame, config: dict[str, Any]) -> list[d
     duration = config.get("interview_duration", {})
     column = duration.get("column")
     if duration.get("enabled") and column in df.columns:
-        values = pd.to_numeric(df[column], errors="coerce")
+        raw = df[column]
+        unit = duration.get("duration_unit", "minutes")
+        if unit == "seconds":
+            values = pd.to_numeric(raw, errors="coerce") / 60
+        elif unit in ("hh:mm:ss", "mm:ss"):
+            def _parse_time(v: Any) -> float:
+                if pd.isna(v):
+                    return float("nan")
+                parts = str(v).split(":")
+                try:
+                    if len(parts) == 3:
+                        return int(parts[0]) * 60 + int(parts[1]) + int(parts[2]) / 60
+                    if len(parts) == 2:
+                        return int(parts[0]) + int(parts[1]) / 60
+                    return float(v) / 60
+                except (ValueError, TypeError):
+                    return float("nan")
+            values = raw.apply(_parse_time)
+        else:
+            values = pd.to_numeric(raw, errors="coerce")
         minimum, maximum = float(duration.get("min_expected", 0)), float(duration.get("max_expected", float("inf")))
         mask = values.notna() & ((values < minimum) | (values > maximum))
         count = int(mask.sum())
@@ -159,7 +178,19 @@ def run_deterministic_checks(df: pd.DataFrame, config: dict[str, Any]) -> list[d
     question_columns = [column for column in straightlining.get("question_columns", []) if column in df.columns]
     if straightlining.get("enabled") and len(question_columns) >= int(straightlining.get("min_questions", 3)):
         threshold_value = float(straightlining.get("threshold", 0.9))
-        ratios = df[question_columns].apply(lambda row: row.value_counts(dropna=True).max() / max(row.notna().sum(), 1), axis=1)
+        q_data = df[question_columns]
+        n_valid = q_data.notna().sum(axis=1).clip(lower=1)
+        # Count how many times the most-frequent value appears per row (vectorized:
+        # loop over unique values — typically 5–10 — not over rows).
+        unique_vals = [v for v in pd.unique(q_data.values.ravel()) if pd.notna(v)]
+        if unique_vals:
+            max_counts = pd.Series(0.0, index=df.index)
+            for val in unique_vals:
+                counts = (q_data == val).sum(axis=1).astype(float)
+                max_counts = max_counts.where(max_counts >= counts, counts)
+            ratios = max_counts / n_valid
+        else:
+            ratios = pd.Series(0.0, index=df.index)
         mask = ratios >= threshold_value
         count = int(mask.sum())
         if count:
@@ -179,7 +210,11 @@ def run_deterministic_checks(df: pd.DataFrame, config: dict[str, Any]) -> list[d
     near_duplicate = config.get("near_duplicate_check", {})
     combo = [column for column in near_duplicate.get("combo_columns", []) if column in df.columns]
     if near_duplicate.get("enabled") and combo:
-        tuples = df[combo].fillna("<MISSING>").astype(str).agg("¦".join, axis=1)
+        # Vectorized column join — avoids per-row Python calls.
+        cols = [df[c].fillna("<MISSING>").astype(str) for c in combo]
+        tuples = cols[0]
+        for _c in cols[1:]:
+            tuples = tuples + "¦" + _c
         counts = Counter(tuples)
         maximum = int(near_duplicate.get("max_combo_count", 3))
         mask = tuples.map(counts) > maximum

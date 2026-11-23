@@ -111,8 +111,9 @@ async def get_sheets(file_id: str):
 
 @router.get("/columns/{file_id}")
 async def get_columns(file_id: str):
+    import json as _json
     df = await _load_frame(file_id)
-    sample = df.head(25).where(pd.notna(df), None).to_dict(orient="records")
+    sample = _json.loads(df.head(25).to_json(orient="records"))
     return {"columns": list(map(str, df.columns)), "dtypes": {str(column): str(dtype) for column, dtype in df.dtypes.items()}, "sample": sample}
 
 
@@ -243,13 +244,62 @@ async def get_column_values(file_id: str, column: str, sheet_name: str = "0"):
 
 @router.get("/eda/summary/{file_id}")
 async def eda_summary(file_id: str):
+    import math
     frame = await _load_frame(file_id)
     numeric = frame.select_dtypes(include="number")
+    cat_cols = [c for c in frame.columns if c not in numeric.columns]
+
+    def _safe(v):
+        if v is None:
+            return None
+        try:
+            f = float(v)
+            if math.isnan(f) or math.isinf(f):
+                return None
+            # Return int if it's a whole number, else round to 6dp
+            return int(f) if f == int(f) else round(f, 6)
+        except (TypeError, ValueError):
+            return None
+
+    numeric_summary = []
+    for col in numeric.columns:
+        s = numeric[col].dropna()
+        if len(s) == 0:
+            continue
+        numeric_summary.append({
+            "column": str(col),
+            "count": int(s.count()),
+            "mean":   _safe(s.mean()),
+            "std":    _safe(s.std()),
+            "min":    _safe(s.min()),
+            "p25":    _safe(s.quantile(0.25)),
+            "median": _safe(s.median()),
+            "p75":    _safe(s.quantile(0.75)),
+            "max":    _safe(s.max()),
+        })
+
+    missing_summary = []
+    for col in frame.columns:
+        mc = int(frame[col].isna().sum())
+        if mc > 0:
+            missing_summary.append({
+                "column": str(col),
+                "missing_count": mc,
+                "missing_pct": round(mc / len(frame) * 100, 2),
+            })
+
+    categorical_summary = []
+    for col in cat_cols:
+        vc = frame[col].value_counts().head(5)
+        categorical_summary.append({
+            "column": str(col),
+            "unique_count": int(frame[col].nunique()),
+            "top_values": [{"value": str(k), "count": int(v)} for k, v in vc.items()],
+        })
+
     return {
-        "rows": len(frame),
-        "columns": len(frame.columns),
-        "missing_cells": int(frame.isna().sum().sum()),
-        "duplicate_rows": int(frame.duplicated().sum()),
-        "numeric_columns": list(map(str, numeric.columns)),
-        "categorical_columns": [str(column) for column in frame.columns if column not in numeric.columns],
+        "shape": {"rows": len(frame), "columns": len(frame.columns)},
+        "numeric_summary": numeric_summary,
+        "missing_summary": missing_summary,
+        "categorical_summary": categorical_summary,
     }

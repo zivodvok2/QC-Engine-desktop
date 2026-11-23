@@ -16,7 +16,7 @@ router = APIRouter(prefix="/interviewers")
 
 class RiskRequest(BaseModel):
     file_id: str
-    job_id: str
+    job_id: str | None = None
     interviewer_column: str
     red_threshold: float = 60
     amber_threshold: float = 30
@@ -27,16 +27,18 @@ class RiskRequest(BaseModel):
 
 @router.post("/risk")
 async def risk(req: RiskRequest):
-    path, job = await file_store.get(req.file_id), await job_store.get(req.job_id)
-    if not path or not job or not job.results:
-        raise HTTPException(status_code=404, detail="Dataset or completed QC job not found")
+    path = await file_store.get(req.file_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    job = (await job_store.get(req.job_id)) if req.job_id else None
     frame = DataCleaner().clean(DataLoader().load(path))
     if req.interviewer_column not in frame.columns:
         raise HTTPException(status_code=422, detail="Interviewer column not found")
     frame[req.interviewer_column] = frame[req.interviewer_column].astype(str)
     counts = frame[req.interviewer_column].value_counts()
     issues: dict[str, dict[str, Any]] = defaultdict(lambda: defaultdict(int))
-    for check in job.results.get("checks", []):
+    job_checks = job.results.get("checks", []) if (job and job.results) else []
+    for check in job_checks:
         issue_type = str(check.get("issue_type", "other"))
         for row in check.get("flagged_rows", []):
             interviewer = str(row.get(req.interviewer_column, ""))
@@ -56,11 +58,15 @@ async def risk(req: RiskRequest):
         if req.duration_column and req.duration_column in subset.columns:
             duration = pd.to_numeric(subset[req.duration_column], errors="coerce")
             record.update({"avg_duration": None if duration.dropna().empty else round(float(duration.mean()), 1), "min_duration": None if duration.dropna().empty else float(duration.min()), "max_duration": None if duration.dropna().empty else float(duration.max())})
+        if req.date_column and req.date_column in subset.columns:
+            dates = subset[req.date_column].dropna()
+            if not dates.empty:
+                record.update({"first_interview": str(dates.min()), "last_interview": str(dates.max())})
         rows.append(record)
     date_trends = []
     if req.date_column and req.date_column in frame.columns:
         date_counts: dict[str, int] = defaultdict(int)
-        for check in job.results.get("checks", []):
+        for check in job_checks:
             for row in check.get("flagged_rows", []):
                 if row.get(req.date_column) is not None:
                     date_counts[str(row[req.date_column])] += 1
