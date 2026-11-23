@@ -661,3 +661,47 @@ def append_supplemental_sheet(report_path: str, entry: dict) -> None:
 
     wb.save(report_path)
     logger.info(f"Supplemental sheet '{sheet_name}' appended to {report_path}")
+
+
+# ── In-memory fallback: build a minimal Excel from results JSON ───────────────
+
+def build_excel_report(results: dict) -> bytes:
+    """Generate a QC Excel report entirely in memory from serialized results dict."""
+    from io import BytesIO as _BytesIO
+    wb = Workbook()
+    summary = wb.active
+    summary.title = "Summary"
+    summary.append(["Servallab Survey QC Report"])
+    summary["A1"].font = Font(size=16, bold=True, color="FFFFFF")
+    summary["A1"].fill = PatternFill("solid", fgColor="13263D")
+    summary.append(["Rows checked", results.get("rows_checked", "")])
+    summary.append(["Total flags", results.get("total_flags", 0)])
+    summary.append([])
+    summary.append(["Check", "Severity", "Issue type", "Flags"])
+    for cell in summary[5]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="007F73")
+    for check in results.get("checks", []):
+        summary.append([check["check_name"], check["severity"], check["issue_type"], check["flag_count"]])
+    summary.column_dimensions["A"].width = 42
+    for index, check in enumerate(results.get("checks", []), start=1):
+        rows = check.get("flagged_rows", [])
+        if not rows:
+            continue
+        sheet = wb.create_sheet(f"Issue {index}"[:31])
+        headers = list(dict.fromkeys(k for row in rows for k in row))
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="13263D")
+            cell.alignment = Alignment(wrap_text=True)
+        for row in rows:
+            sheet.append([row.get(h) for h in headers])
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for col in sheet.columns:
+            letter = col[0].column_letter
+            sheet.column_dimensions[letter].width = min(50, max(12, max(len(str(c.value or "")) for c in col) + 2))
+    out = _BytesIO()
+    wb.save(out)
+    return out.getvalue()

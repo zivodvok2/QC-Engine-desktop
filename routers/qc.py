@@ -6,12 +6,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from checks.logic_checks import LogicCheck
 from core.cleaner import DataCleaner
 from core.loader import DataLoader
-from core.reporter import Reporter, append_supplemental_sheet
+from core.reporter import Reporter, append_supplemental_sheet, build_excel_report
 from core.rule_engine import RuleEngine
 from job_store import REPORTS_DIR, file_store, job_store
 from schemas import (
@@ -287,6 +287,15 @@ async def get_report(job_id: str):
             detail={"error": f"Job not complete yet (status: {job.status})"},
         )
     if report_path is None:
+        # Fallback: generate in memory from stored results
+        if job and job.results:
+            import io as _io
+            data = await asyncio.to_thread(build_excel_report, job.results)
+            return StreamingResponse(
+                _io.BytesIO(data),
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f'attachment; filename="qc_report_{job_id[:8]}.xlsx"'},
+            )
         raise HTTPException(status_code=404, detail={"error": "Report file not found"})
 
     return FileResponse(
