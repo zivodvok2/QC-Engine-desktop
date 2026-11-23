@@ -173,8 +173,8 @@ class LogicCheck(BaseCheck):
                 op = "is_null" if legacy_op == "must_be_null" else "not_null"
                 then_conds = [{"column": rule["then_column"], "operator": op}]
 
-            if not if_conds or not then_conds:
-                logger.warning(f"Rule '{desc}' is incomplete — skipping.")
+            if not if_conds:
+                logger.warning(f"Rule '{desc}' has no IF conditions — skipping.")
                 continue
 
             # Rows where ALL if-conditions are met
@@ -182,6 +182,16 @@ class LogicCheck(BaseCheck):
             triggered_df = df[trigger_mask]
 
             if triggered_df.empty:
+                continue
+
+            # No THEN conditions → flag all rows matching IF (flag-only mode)
+            if not then_conds:
+                flagged = triggered_df.copy()
+                flagged["_logic_rule"]         = desc
+                flagged["_violated_column"]    = ""
+                flagged["_violated_condition"] = "flag-only (no THEN condition)"
+                all_flagged.append(flagged)
+                logger.info(f"[{self.name}] '{desc}' (flag-only): {len(flagged)} rows flagged.")
                 continue
 
             # Each then-condition is checked independently

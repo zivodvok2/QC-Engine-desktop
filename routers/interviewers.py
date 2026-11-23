@@ -29,7 +29,7 @@ FLAG_MAPPINGS = [
 
 class RiskRequest(BaseModel):
     file_id: str
-    job_id: str
+    job_id: str | None = None
     interviewer_column: str
     red_threshold: int = 60
     amber_threshold: int = 30
@@ -98,16 +98,16 @@ async def interviewer_risk(req: RiskRequest):
     if file_path is None or not file_path.exists():
         raise HTTPException(status_code=404, detail={"error": "file_id not found"})
 
-    job = await job_store.get(req.job_id)
-    if job is None:
+    job = (await job_store.get(req.job_id)) if req.job_id else None
+    if req.job_id and job is None:
         raise HTTPException(status_code=404, detail={"error": "job_id not found"})
-    if job.status != "complete":
+    if job and job.status != "complete":
         raise HTTPException(
             status_code=409,
             detail={"error": f"Job not complete yet (status: {job.status})"},
         )
 
-    checks = (job.results or {}).get("checks", [])
+    checks = (job.results or {}).get("checks", []) if job else []
 
     def _compute(path, checks, int_col, red_thr, amber_thr):
         loader = DataLoader()
